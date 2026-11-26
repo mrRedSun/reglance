@@ -187,3 +187,25 @@ import Testing
     #expect(controller.activeChats.isEmpty)
     #expect(controller.archivedChats.map(\.id) == [id])
 }
+
+@MainActor @Test func stoppingEverythingSavesTheReplySoFar() async throws {
+    let store = ChatStore.temporary()
+    defer { store.removeDirectory() }
+    let (stream, turn) = AsyncThrowingStream<ChatEvent, Error>.makeStream()
+    let controller = ChatController(store: store, client: ScriptedClient(stream: stream))
+    let id = controller.send("Write a poem", model: .sonnet, to: nil)
+    turn.yield(.session(id: "s1"))
+    turn.yield(.text("Roses are red"))
+    for _ in 0..<200 where controller.chat(id)?.messages.last?.text.isEmpty != false {
+        try await Task.sleep(for: .milliseconds(5))
+    }
+
+    // Quitting: nothing runs after this, so the chat must already be on disk.
+    controller.stopAll()
+    let saved = try #require(ChatStore(directory: store.directory).loadAll().first { $0.id == id })
+    #expect(saved.messages.last?.text == "Roses are red")
+    #expect(saved.messages.last?.error == "Stopped")
+    #expect(saved.sessionID == "s1")
+    #expect(!controller.isStreaming(id))
+    turn.finish()
+}

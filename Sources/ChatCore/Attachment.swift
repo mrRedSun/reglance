@@ -104,7 +104,11 @@ public struct AttachmentDraft: Identifiable, Equatable, Sendable {
     }
 
     static func looksLikeText(_ data: Data) -> Bool {
-        !data.prefix(4096).contains(0) && String(data: data.prefix(4096), encoding: .utf8) != nil
+        let sample = data.prefix(4096)
+        guard !sample.contains(0) else { return false }
+        // The sample can end partway through a character of up to four bytes.
+        let cut = sample.count < data.count ? 3 : 0
+        return (0...cut).contains { String(data: sample.dropLast($0), encoding: .utf8) != nil }
     }
 
     static func downscaledJPEG(_ data: Data) -> Data? {

@@ -59,7 +59,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
 
     func applicationWillTerminate(_ notification: Notification) {
-        for id in chats.streaming { chats.cancel(id) }
+        chats.stopAll()
     }
 
     @objc private func showPanel() { panel.show() }

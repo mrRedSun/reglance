@@ -118,3 +118,21 @@ private func makeChat(_ turns: [(question: String, answer: String, session: Stri
     #expect(controller.canRegenerate(twoTurns.id))
     #expect(!controller.canRegenerate(legacy.id))
 }
+
+@Test func linesSplitAcrossAndWithinChunks() async throws {
+    let pipe = Pipe()
+    let lines = Subprocess.lines(of: pipe.fileHandleForReading)
+    let writer = pipe.fileHandleForWriting
+    let long = String(repeating: "x", count: 200_000)
+    Task.detached {
+        for part in ["one\ntw", "o\n", long, long + "\nthree\n\nfour"] {
+            try? writer.write(contentsOf: Data(part.utf8))
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+        try? writer.close()
+    }
+    var received: [String] = []
+    for await line in lines { received.append(String(decoding: line, as: UTF8.self)) }
+    // A last line without a newline isn't a line: the CLI ends every message with one.
+    #expect(received == ["one", "two", long + long, "three", ""])
+}

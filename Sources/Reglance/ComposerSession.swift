@@ -12,7 +12,14 @@ final class ComposerSession {
     /// Replaced, not emptied, when a draft is thrown away: a file still being prepared then
     /// lands in the old tray instead of the next chat.
     private(set) var attachments = AttachmentTray()
-    var model: ChatModel { didSet { if recordsChoice, model != oldValue { lastChoice.model = model } } }
+    var model: ChatModel {
+        didSet {
+            if model != oldValue {
+                if recordsChoice { lastChoice.model = model }
+                checkEffort()
+            }
+        }
+    }
     var effort: Effort { didSet { if recordsChoice, effort != oldValue { lastChoice.effort = effort } } }
     /// The open chat; nil means the next send starts a new one.
     var chatID: UUID?
@@ -41,8 +48,9 @@ final class ComposerSession {
         self.chats = chats
         self.lastChoice = lastChoice
         self.dictation = dictation
-        model = ModelLibrary.shared.usable(lastChoice.model)
-        effort = lastChoice.effort
+        let initialModel = ModelLibrary.shared.usable(lastChoice.model)
+        model = initialModel
+        effort = ModelLibrary.shared.efforts(for: initialModel).contains(lastChoice.effort) ? lastChoice.effort : .automatic
     }
 
     var chat: Chat? { chats.chat(chatID) }
@@ -63,6 +71,9 @@ final class ComposerSession {
     func send() {
         // What was said so far goes with the message; nothing arrives after it.
         dictation.cancel()
+        textBeforeHold = nil
+        applyModelLock()
+        checkEffort()
         chatID = chats.send(text, attachments: attachments.take(), model: model, effort: effort,
                             agentDirectory: agentDirectory, agentPermissions: AgentMode.permissions, to: chatID)
         text = ""
@@ -73,6 +84,7 @@ final class ComposerSession {
     }
 
     func regenerate() {
+        checkEffort()
         if let chatID { chats.regenerate(chatID, model: model, effort: effort) }
     }
 
@@ -83,6 +95,7 @@ final class ComposerSession {
         chatID = nil
         agentDirectory = nil
         discardDraft()
+        applyModelLock()
         focusToken += 1
     }
 
@@ -95,13 +108,24 @@ final class ComposerSession {
         chatID = id
         agentDirectory = nil
         discardDraft()
-        if let chat { withoutRecording { model = chat.model; effort = chat.effort } } else { adoptLastChoice() }
+        if let chat {
+            modelLock.forget()
+            withoutRecording { model = chat.model; effort = chat.effort }
+        } else {
+            adoptLastChoice()
+        }
     }
 
-    /// Picks up a choice made in the other window since this composer was last used.
+    /// Picks up a choice made in the other window since this composer was last used. It
+    /// replaces any model agent mode set aside earlier, and stays on Claude Code for a new
+    /// agent chat.
     func adoptLastChoice() {
+        modelLock.forget()
+        let chosenEffort = lastChoice.effort
         model = ModelLibrary.shared.usable(lastChoice.model)
-        effort = lastChoice.effort
+        effort = chosenEffort
+        checkEffort()
+        applyModelLock()
     }
 
     /// A chat keeps the mode it was created with, so switching while one is open starts a
@@ -129,10 +153,11 @@ final class ComposerSession {
     /// The open chat is an agent chat, or the next new chat will be one.
     private var isAgentModeOn: Bool { chat?.isAgent ?? (agentDirectory != nil) }
 
-    /// "/" typed into an empty composer turns agent mode on, like the Agent button. Returns
-    /// whether it did, so the slash isn't typed; declined, the slash is typed as usual.
+    /// "/" typed into an empty composer turns agent mode on for a new chat, like the Agent
+    /// button. Returns whether it did, so the slash isn't typed; declined, the slash is typed
+    /// as usual. In an open chat it's just a slash: a follow-up never leaves the conversation.
     func slashTypedFirst() -> Bool {
-        guard text.isEmpty, !isAgentModeOn else { return false }
+        guard text.isEmpty, chatID == nil, agentDirectory == nil else { return false }
         toggleAgentMode()
         return agentDirectory != nil
     }
@@ -154,6 +179,7 @@ final class ComposerSession {
 
     /// Starts dictating into the text, or stops and keeps the last words.
     func toggleDictation() {
+        textBeforeHold = nil
         if dictation.isActive { dictation.finish() } else { startDictation() }
         focusToken += 1
     }
@@ -165,6 +191,7 @@ final class ComposerSession {
     /// Return held: dictate, unless dictation is on already (⌘⇧D), and remember the text
     /// to go back to if Return is let go too soon.
     func beginHoldToTalk() {
+        textBeforeHold = nil
         guard !dictation.isActive else { return }
         textBeforeHold = text
         startDictation()
@@ -198,14 +225,27 @@ final class ComposerSession {
     }
 
     /// Moves the model onto `lockedBackend`, or back to the choice agent mode replaced.
+    /// Neither is the person's choice, so the last choice stays as it was.
     func applyModelLock() {
         var newModel = model, newEffort = effort
         modelLock.apply(lockedBackend, chat: chat, model: &newModel, effort: &newEffort)
-        if newModel != model { model = newModel }
-        if newEffort != effort { effort = newEffort }
+        // Settings only changes new chats. An open chat stays on its own backend.
+        if lockedBackend == nil, !ModelLibrary.shared.isEnabled(newModel.backend) {
+            newModel = ModelLibrary.shared.usable(newModel)
+        }
+        withoutRecording {
+            if newModel != model { model = newModel }
+            if newEffort != effort { effort = newEffort }
+            checkEffort()
+        }
+    }
+
+    private func checkEffort() {
+        if !ModelLibrary.shared.efforts(for: model).contains(effort) { effort = .automatic }
     }
 
     private func discardDraft() {
+        textBeforeHold = nil
         text = ""
         attachments = AttachmentTray()
     }

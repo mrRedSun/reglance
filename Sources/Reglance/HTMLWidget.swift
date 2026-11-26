@@ -147,13 +147,23 @@ final class HTMLWindow: NSObject, NSWindowDelegate {
 
     private init(window: NSWindow) { self.window = window }
 
-    static func open(source: String, title: String) async {
-        guard let blocker = await WebSandbox.networkBlocker() else { return }
+    static func makeWindow(title: String, sourceLevel: NSWindow.Level) -> NSWindow {
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 680, height: 560),
                               styleMask: [.titled, .closable, .miniaturizable, .resizable],
                               backing: .buffered, defer: false)
         window.title = title
         window.isReleasedWhenClosed = false
+        if sourceLevel.rawValue >= NSWindow.Level.floating.rawValue {
+            window.level = NSWindow.Level(rawValue: sourceLevel.rawValue + 1)
+        }
+        WindowPresentation.prepare(window)
+        return window
+    }
+
+    static func open(source: String, title: String) async {
+        let sourceLevel = NSApp.keyWindow?.level ?? .normal
+        guard let blocker = await WebSandbox.networkBlocker() else { return }
+        let window = makeWindow(title: title, sourceLevel: sourceLevel)
         let webView = WebSandbox.makeWebView(blocker: blocker, heightHandler: nil)
         window.contentView = webView
         webView.loadHTMLString(source, baseURL: nil)

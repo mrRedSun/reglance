@@ -41,10 +41,16 @@ struct PromptBarView: View {
     private var canSend: Bool {
         !tray.isPreparing && (!session.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !tray.drafts.isEmpty)
     }
+    var sendButtonState: SendButton.State {
+        if tray.isPreparing { return .idle }
+        return canSend ? (session.isStreaming ? .steer : .ready) : (session.isStreaming ? .stop : .idle)
+    }
     private var showsTray: Bool { !tray.drafts.isEmpty || tray.error != nil || tray.isPreparing }
 
     var body: some View {
-        layers.onChange(of: session.lockedBackend, initial: true) { session.applyModelLock() }
+        layers
+            .onChange(of: session.lockedBackend, initial: true) { session.applyModelLock() }
+            .onChange(of: ModelLibrary.shared.disabled) { session.applyModelLock() }
     }
 
     @ViewBuilder private var layers: some View {
@@ -71,11 +77,20 @@ struct PromptBarView: View {
             }
             if showsTray { trayRow }
             if let error = session.dictation.error {
-                Label(error, systemImage: "mic.slash")
-                    .font(.system(size: 12))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(2)
-                    .padding(.top, 2)
+                HStack(alignment: .top) {
+                    Label(error, systemImage: "mic.slash")
+                        .lineLimit(2)
+                    Spacer(minLength: 0)
+                    Button(action: session.dictation.cancel) {
+                        Image(systemName: "xmark")
+                    }
+                    .buttonStyle(.plain)
+                    .help("Dismiss dictation error")
+                    .accessibilityLabel("Dismiss dictation error")
+                }
+                .font(.system(size: 12))
+                .foregroundStyle(.secondary)
+                .padding(.top, 2)
             }
             inputRow
         }
@@ -194,9 +209,9 @@ struct PromptBarView: View {
             .padding(.bottom, editorInset - 5)
 
             // While a reply streams, a draft steers it; an empty composer offers Stop.
-            SendButton(state: canSend ? (session.isStreaming ? .steer : .ready) : (session.isStreaming ? .stop : .idle),
+            SendButton(state: sendButtonState,
                        tint: agentDirectory == nil ? .accentColor : agentPermissions.color) {
-                canSend ? submit() : session.stop()
+                if sendButtonState == .stop { session.stop() } else { submit() }
             }
             .padding(.bottom, editorInset - 5)
         }
@@ -357,7 +372,7 @@ private struct AgentToggle: View {
     }
 }
 
-private struct SendButton: View {
+struct SendButton: View {
     enum State { case idle, ready, steer, stop }
     let state: State
     var tint: Color = .accentColor

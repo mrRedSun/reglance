@@ -208,6 +208,7 @@ private struct ModelPickerOverlay: ViewModifier {
     func body(content: Content) -> some View {
         content
             .environment(\.modelPickerNamespace, namespace)
+            .background(PickerWindowReader(monitor: outsideClicks))
             .onChange(of: isPresented, initial: true) { _, presented in
                 if presented { outsideClicks.start(onOutside: onDone) } else { outsideClicks.stop() }
             }
@@ -296,23 +297,55 @@ private extension EnvironmentValues {
     @Entry var pickerContentsShown = true
 }
 
+/// Gives the click monitor the window whose coordinates its card frame uses.
+private struct PickerWindowReader: NSViewRepresentable {
+    let monitor: OutsideClickMonitor
+
+    func makeNSView(context: Context) -> WindowView { WindowView(monitor: monitor) }
+    func updateNSView(_ view: WindowView, context: Context) {}
+
+    final class WindowView: NSView {
+        let monitor: OutsideClickMonitor
+
+        init(monitor: OutsideClickMonitor) {
+            self.monitor = monitor
+            super.init(frame: .zero)
+        }
+
+        required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+        override func viewDidMoveToWindow() { monitor.window = window }
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    }
+}
+
 /// Closes the picker on a click anywhere outside the card, like a transient popover.
 /// A click elsewhere in the same window is consumed so it doesn't also press whatever
 /// is underneath (such as the pill, which would reopen the card).
-private final class OutsideClickMonitor {
+final class OutsideClickMonitor {
     /// The card in its hosting view's coordinates.
     var cardFrame: CGRect = .zero
+    weak var window: NSWindow?
     private var monitors: [Any] = []
+
+    func handle(_ event: NSEvent, onOutside: () -> Void) -> NSEvent? {
+        guard let window, !cardFrame.isEmpty else { return event }
+        guard event.window === window else {
+            onOutside()
+            return event
+        }
+        guard let hosting = window.contentView else { return event }
+        let point = hosting.convert(event.locationInWindow, from: nil)
+        if cardFrame.contains(point) { return event }
+        onOutside()
+        return nil
+    }
 
     func start(onOutside: @escaping () -> Void) {
         stop()
         let clicks: NSEvent.EventTypeMask = [.leftMouseDown, .rightMouseDown, .otherMouseDown]
         let local = NSEvent.addLocalMonitorForEvents(matching: clicks) { [weak self] event in
-            guard let self, let hosting = event.window?.contentView, !self.cardFrame.isEmpty else { return event }
-            let point = hosting.convert(event.locationInWindow, from: nil)
-            if self.cardFrame.contains(point) { return event }
-            onOutside()
-            return nil
+            guard let self else { return event }
+            return self.handle(event, onOutside: onOutside)
         }
         // Clicks in other apps (the floating panel lets clicks outside its glass through).
         let global = NSEvent.addGlobalMonitorForEvents(matching: clicks) { _ in onOutside() }

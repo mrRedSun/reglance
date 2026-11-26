@@ -91,3 +91,34 @@ private let commandShiftF5 = HotKeyCombo(keyCode: UInt32(kVK_F5), modifiers: UIn
     #expect(letter?.displayString == "⌘" + (letter?.keyEquivalent.uppercased() ?? "?"))
     #expect(HotKeyCombo(event: keyDown(" ", keyCode: kVK_Space, modifiers: [.command]))?.displayString == "⌘Space")
 }
+
+@MainActor
+@Test func everyWayOutOfRecordingStopsListeningForKeys() {
+    let settings = HotKeySettings(defaults: makeDefaults()) { _ in true }
+    settings.startRecording()
+    #expect(settings.isListeningForKeys)
+    // Reset is shown while recording; it used to leave the key monitor eating every key.
+    settings.reset()
+    #expect(!settings.isRecording && !settings.isListeningForKeys)
+
+    settings.startRecording()
+    settings.startRecording()
+    settings.cancelRecording()
+    #expect(!settings.isListeningForKeys, "Starting twice must not leak a monitor")
+
+    settings.startRecording()
+    #expect(settings.recordKey(keyDown(" ", keyCode: kVK_Space, modifiers: [.command])) == nil)
+    #expect(!settings.isListeningForKeys)
+    #expect(settings.combo.displayString == "⌘Space")
+}
+
+@MainActor
+@Test func recordingTakesOnlyShortcutsAndEscapeCancels() {
+    let settings = HotKeySettings(defaults: makeDefaults()) { _ in true }
+    settings.startRecording()
+    #expect(settings.recordKey(keyDown("k", keyCode: kVK_ANSI_K, modifiers: [])) == nil, "Swallowed, not typed")
+    #expect(settings.isRecording)
+    _ = settings.recordKey(keyDown("\u{1B}", keyCode: kVK_Escape, modifiers: []))
+    #expect(!settings.isRecording && !settings.isListeningForKeys)
+    #expect(settings.combo == .default)
+}

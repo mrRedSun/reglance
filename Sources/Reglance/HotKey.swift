@@ -125,12 +125,16 @@ struct HotKeyCombo: Codable, Equatable {
     }()
 }
 
-/// The shortcut that shows the floating bar: saved, registered, and paused while a new one is recorded.
+/// The shortcut that shows the floating bar: saved, registered, and paused while a new one is
+/// recorded. While recording, every key in the app comes here (`recordKey`) instead of being
+/// typed or run as a menu command, and however recording ends, that stops.
 @Observable
 final class HotKeySettings {
     private(set) var combo: HotKeyCombo
     private(set) var isRecording = false
     private(set) var error: String?
+    @ObservationIgnored private var keyMonitor: Any?
+    var isListeningForKeys: Bool { keyMonitor != nil }
 
     private static let defaultsKey = "showBarShortcut"
     private let defaults: UserDefaults
@@ -149,16 +153,35 @@ final class HotKeySettings {
         error = nil
         isRecording = true
         _ = register(nil)
+        if keyMonitor == nil {
+            keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+                self?.recordKey(event) ?? event
+            }
+        }
+    }
+
+    /// A key pressed while recording: Esc cancels, a combo with ⌘, ⌥ or ⌃ becomes the
+    /// shortcut, anything else beeps. Never typed: returns nil.
+    func recordKey(_ event: NSEvent) -> NSEvent? {
+        let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        if event.keyCode == UInt16(kVK_Escape), flags.isDisjoint(with: [.command, .option, .control, .shift]) {
+            cancelRecording()
+        } else if let combo = HotKeyCombo(event: event) {
+            record(combo)
+        } else {
+            NSSound.beep()
+        }
+        return nil
     }
 
     func cancelRecording() {
         guard isRecording else { return }
-        isRecording = false
+        stopListening()
         _ = register(combo)
     }
 
     func record(_ new: HotKeyCombo) {
-        isRecording = false
+        stopListening()
         guard register(new) else {
             error = Self.unavailable(new)
             _ = register(combo)
@@ -170,6 +193,12 @@ final class HotKeySettings {
     }
 
     func reset() { record(.default) }
+
+    private func stopListening() {
+        isRecording = false
+        if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
+        keyMonitor = nil
+    }
 
     private static func unavailable(_ combo: HotKeyCombo) -> String {
         "Couldn't use \(combo.displayString). macOS or another app may already use it."

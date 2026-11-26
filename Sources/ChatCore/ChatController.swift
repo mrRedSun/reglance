@@ -75,13 +75,24 @@ public final class ChatController {
     /// reply cannot recreate the JSON or interfere with another in-flight reply.
     public func delete(_ chatID: UUID) throws {
         guard chat(chatID) != nil else { return }
+        stopNow(chatID)
+        try store.delete(chatID)
+        chats.removeAll { $0.id == chatID }
+    }
+
+    /// Stops every reply and saves what has streamed so far, before the app quits: nothing
+    /// runs after this, so the stopped replies can't wait for their tasks to end.
+    public func stopAll() {
+        for chatID in Array(activeTurns.keys) { stopNow(chatID) }
+    }
+
+    /// Ends the chat's turn at once, as stopped. Its waiting steered messages stay unsent.
+    private func stopNow(_ chatID: UUID) {
         pendingSteers[chatID] = nil
         cancel(chatID)
         if let turn = activeTurns[chatID] {
             finish(chatID: chatID, turnID: turn.id, error: "Stopped")
         }
-        try store.delete(chatID)
-        chats.removeAll { $0.id == chatID }
     }
 
     private func editMetadata(_ chatID: UUID, _ edit: (inout Chat) -> Void) {
@@ -131,9 +142,10 @@ public final class ChatController {
         guard let turn = activeTurns[chat.id] else { return }
         put(chat)
         pendingSteers[chat.id, default: []].append(message.id)
-        // A file that can't be read back goes with the next turn, which reports it.
-        guard let content = try? store.contentBlocks(for: message) else { return }
-        Task { _ = await turn.steering.steer(content) }
+        // A file that can't be read back goes with the next turn, which reports it, and so
+        // does every message after it.
+        guard let content = try? store.contentBlocks(for: message) else { return turn.steering.holdBack() }
+        turn.steering.steer(content)
     }
 
     /// Where an attachment's copy lives.
@@ -146,13 +158,12 @@ public final class ChatController {
     /// ids existed don't have it).
     public func canRegenerate(_ chatID: UUID) -> Bool {
         guard let chat = chat(chatID), !isStreaming(chatID) else { return false }
-        return regenerateSession(of: chat) != nil
+        return lastTurn(of: chat) != nil
     }
 
     /// Replaces the last reply with a new answer to the same question.
     public func regenerate(_ chatID: UUID, model: ChatModel? = nil, effort: Effort? = nil) {
-        guard var chat = chat(chatID), !isStreaming(chatID),
-              let resume = regenerateSession(of: chat) else { return }
+        guard var chat = chat(chatID), !isStreaming(chatID), let turn = lastTurn(of: chat) else { return }
         // Like `send`, the chat stays on its own backend.
         if let model, model.backend == chat.backend {
             chat.model = model
@@ -161,16 +172,23 @@ public final class ChatController {
             chat.effort = effort
         }
         chat.messages.removeLast()
-        startReply(in: chat, to: [chat.messages[chat.messages.count - 1]], resume: resume)
+        startReply(in: chat, to: turn.questions, resume: turn.resume)
     }
 
-    /// `.some(nil)` means the last turn was the first one, so the CLI starts a fresh session.
-    private func regenerateSession(of chat: Chat) -> String?? {
-        let messages = chat.messages
-        guard messages.count >= 2, messages[messages.count - 1].role == .assistant,
-              messages[messages.count - 2].role == .user else { return nil }
-        guard let previous = messages.dropLast(2).last(where: { $0.role == .assistant }) else { return .some(nil) }
-        return previous.sessionID.map { .some($0) }
+    /// The messages the last reply answered (one, or several steered messages a turn ended
+    /// without taking) and the session from before them. A `resume` of nil means the last
+    /// turn was the first one, so the CLI starts a fresh session.
+    private func lastTurn(of chat: Chat) -> (questions: [Message], resume: String?)? {
+        var messages = chat.messages[...]
+        guard messages.popLast()?.role == .assistant else { return nil }
+        var questions: [Message] = []
+        while let last = messages.last, last.role == .user {
+            questions.insert(last, at: 0)
+            messages.removeLast()
+        }
+        guard !questions.isEmpty else { return nil }
+        guard let previous = messages.last else { return (questions, nil) }
+        return previous.sessionID.map { (questions, $0) }
     }
 
     /// Appends an empty assistant message to `chat` and streams the reply to `questions` (one
@@ -254,6 +272,8 @@ public final class ChatController {
                     chat.sessionID = sessionID
                     chat.messages[index].sessionID = sessionID
                 }
+            case .failed(let message):
+                chat.messages[index].error = message
             case .steered:
                 break
             }
@@ -261,24 +281,43 @@ public final class ChatController {
     }
 
     /// The CLI took the oldest steered message: the reply so far ends there and a new one,
-    /// placed right after that message, gets the rest of the turn.
+    /// placed right after that message, gets the rest of the turn. A reply with nothing in
+    /// it yet moves there instead: the CLI took both messages before answering either.
     private func startSteeredReply(chatID: UUID) {
         guard var turn = activeTurns[chatID], var pending = pendingSteers[chatID], !pending.isEmpty,
               var chat = chat(chatID) else { return }
         let messageID = pending.removeFirst()
         pendingSteers[chatID] = pending.isEmpty ? nil : pending
-        guard let index = chat.messages.firstIndex(where: { $0.id == messageID }) else { return }
-        // The earlier reply's session already holds the steered message and what follows, so
-        // regenerate can't go back to it: it keeps no session of its own.
+        guard chat.messages.contains(where: { $0.id == messageID }) else { return }
+        var reply = Message(role: .assistant, text: "")
         if let previous = chat.messages.firstIndex(where: { $0.id == turn.replyID }) {
-            chat.messages[previous].sessionID = nil
+            if Self.isEmpty(chat.messages[previous]) {
+                reply = chat.messages.remove(at: previous)
+                reply.createdAt = Date()
+            } else {
+                // The earlier reply's session already holds the steered message and what
+                // follows, so regenerate can't go back to it: it keeps no session of its own.
+                chat.messages[previous].sessionID = nil
+                Self.end(&chat.messages[previous])
+            }
         }
-        let reply = Message(role: .assistant, text: "")
+        guard let index = chat.messages.firstIndex(where: { $0.id == messageID }) else { return }
         chat.messages.insert(reply, at: index + 1)
         turn.replyID = reply.id
         activeTurns[chatID] = turn
         streamingReplies[chatID] = reply.id
         put(chat)
+    }
+
+    private static func isEmpty(_ reply: Message) -> Bool {
+        reply.text.isEmpty && (reply.toolSteps ?? []).isEmpty && (reply.thinking ?? "").isEmpty && reply.error == nil
+    }
+
+    /// A reply that ends before any text, having only searched or thought, still says how
+    /// long it took: the status row lists its steps under that line.
+    private static func end(_ reply: inout Message) {
+        guard reply.thinkingDuration == nil, reply.toolSteps?.isEmpty == false || reply.thinking?.isEmpty == false else { return }
+        reply.thinkingDuration = Date().timeIntervalSince(reply.createdAt)
     }
 
     private func finish(chatID: UUID, turnID: UUID, error: String?) {
@@ -289,9 +328,9 @@ public final class ChatController {
         streamingReplies[chatID] = nil
         update(chatID) { chat in
             chat.updatedAt = Date()
-            if let error, let index = chat.messages.firstIndex(where: { $0.id == turn.replyID }) {
-                chat.messages[index].error = error
-            }
+            guard let index = chat.messages.firstIndex(where: { $0.id == turn.replyID }) else { return }
+            if let error { chat.messages[index].error = error }
+            Self.end(&chat.messages[index])
         }
         guard let chat = chat(chatID) else { return }
         put(chat)

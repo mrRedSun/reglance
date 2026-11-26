@@ -33,12 +33,14 @@ final class FloatingPresentation {
 final class FloatingPanelController {
     let panel = FloatingPanel()
     let composer: ComposerSession
+    let size: FloatingPanelSize
     private let presentation = FloatingPresentation()
     private let chats: ChatController
     private let newChatAfter: () -> TimeInterval
     private let now: () -> Date
     private var hiddenAt: Date?
     private var escapeMonitor: Any?
+    private let openInWindow: (UUID) -> Void
     private var hasPosition = false
     private var presentationGeneration = 0
     private var mouseMonitors: [Any] = []
@@ -51,26 +53,29 @@ final class FloatingPanelController {
     static let margin: CGFloat = 24
     /// The glass compositor also needs clearance inside its own container.
     static let glassInset: CGFloat = 16
-    static var windowWidth: CGFloat { contentWidth + 2 * (margin + glassInset) }
-    /// The panel keeps one tall, transparent frame and the glass grows inside it, pinned to
-    /// the bottom. Resizing the NSWindow mid-animation moves SwiftUI's top-left origin and
-    /// makes the content jump; clicks on the transparent area pass through to apps below.
-    /// Tall enough for the header, the 470pt message area, the picker and the composer.
-    static let windowHeight: CGFloat = 760
-    /// Width of the bar and the expanded panel (the design's 560pt).
-    static let contentWidth: CGFloat = 560
+    /// The panel keeps one large, transparent frame and the glass grows inside it, pinned to
+    /// the bottom. Resizing the NSWindow mid-animation or mid-drag moves SwiftUI's top-left
+    /// origin and makes the content jump; clicks on the transparent area pass through to apps
+    /// below. Wide and tall enough for the largest `FloatingPanelSize`, cut to the screen.
+    static var windowWidth: CGFloat { FloatingPanelSize.widths.upperBound + 2 * (margin + glassInset) }
+    static var windowHeight: CGFloat { FloatingPanelSize.messageHeights.upperBound + chromeHeight }
+    /// Room the panel keeps around the message area: the margins, the header, and a composer
+    /// grown to its full 100pt of text. Also leaves the picker room above an empty bar.
+    static let chromeHeight: CGFloat = 290
 
-    init(chats: ChatController, composer: ComposerSession? = nil,
+    init(chats: ChatController, composer: ComposerSession? = nil, size: FloatingPanelSize = FloatingPanelSize(),
          newChatAfter: @escaping () -> TimeInterval = { NewChatAfter.current() },
          now: @escaping () -> Date = Date.init,
          openInWindow: @escaping (UUID) -> Void) {
         self.chats = chats
+        self.openInWindow = openInWindow
         let composer = composer ?? ComposerSession(chats: chats)
         self.composer = composer
+        self.size = size
         self.newChatAfter = newChatAfter
         self.now = now
         let root = FloatingRootView(
-            bar: composer, presentation: presentation,
+            bar: composer, presentation: presentation, size: size,
             onGlassFrame: { [weak self] in
                 self?.glassFrame = $0
                 self?.updateMousePassthrough()
@@ -98,17 +103,21 @@ final class FloatingPanelController {
         // shortcuts are handled here, calling the same methods as the buttons.
         escapeMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
             guard let self, event.window === self.panel else { return event }
-            return self.handleShortcut(event, openInWindow: openInWindow) ? nil : event
+            return self.handleShortcut(event) ? nil : event
         }
         // An agent-mode alert or folder panel takes key focus from the panel; give it back.
         composer.afterModal = { [weak self] in self?.refocus() }
     }
 
     /// Esc closes the picker, then the panel; ⌘N, ⌘O, ⌘W and ⌘⇧A. True when handled.
-    private func handleShortcut(_ event: NSEvent, openInWindow: (UUID) -> Void) -> Bool {
-        let modifiers = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
-        let key = event.charactersIgnoringModifiers?.lowercased()
+    /// Matched the way menus match: by the letter the key types with ⌘ held, so ⌘N works in
+    /// Dvorak - QWERTY ⌘ (N types "b") and Cyrillic layouts (N types "т"), and with Caps Lock on.
+    func handleShortcut(_ event: NSEvent) -> Bool {
+        let modifiers = event.modifierFlags.intersection([.command, .shift, .option, .control])
+        let key = event.characters?.lowercased()
         if event.keyCode == 53 {
+            // Text an input method is still composing: Esc cancels that first.
+            if (panel.firstResponder as? NSTextView)?.hasMarkedText() == true { return false }
             if composer.pickerIsPresented { composer.setPickerPresented(false) } else { hide() }
             return true
         }
@@ -172,6 +181,7 @@ final class FloatingPanelController {
 
     func hide() {
         if panel.isVisible { hiddenAt = now() }
+        size.endResize() // Hidden mid-drag, the mouse-up never arrives.
         composer.dictation.finish() // The microphone never stays on behind a hidden bar.
         presentationGeneration += 1
         panel.orderOut(nil)
@@ -208,18 +218,21 @@ final class FloatingPanelController {
         guard let screen = mouseScreen else { return }
         let visible = screen.visibleFrame
         let bottom = visible.minY + visible.height * 0.18 - Self.margin - Self.glassInset
+        let width = min(Self.windowWidth, visible.width)
         let height = min(Self.windowHeight, visible.maxY - bottom)
-        panel.setFrame(NSRect(x: visible.midX - Self.windowWidth / 2, y: bottom,
-                              width: Self.windowWidth, height: height), display: false)
+        panel.setFrame(NSRect(x: visible.midX - width / 2, y: bottom, width: width, height: height), display: false)
+        size.widthLimit = width - 2 * (Self.margin + Self.glassInset)
+        size.messagesHeightLimit = height - Self.chromeHeight
         hasPosition = true
     }
 
-    /// Clicks outside the glass go to the app underneath, so the tall transparent panel
-    /// never blocks the screen above the bar.
+    /// Clicks outside the glass go to the app underneath, so the large transparent panel
+    /// never blocks the screen around the bar. A resize keeps the mouse, even when the
+    /// pointer runs past the edge it drags.
     private func updateMousePassthrough() {
         guard panel.isVisible, let hosting = panel.contentView else { return }
         let mouse = panel.convertPoint(fromScreen: NSEvent.mouseLocation)
-        let ignores = ![glassFrame, pickerFrame].contains { rect in
+        let ignores = !size.isResizing && ![glassFrame, pickerFrame].contains { rect in
             !rect.isEmpty && hosting.convert(rect.insetBy(dx: -4, dy: -4), to: nil).contains(mouse)
         }
         if panel.ignoresMouseEvents != ignores { panel.ignoresMouseEvents = ignores }
@@ -229,6 +242,7 @@ final class FloatingPanelController {
 private struct FloatingRootView: View {
     @Bindable var bar: ComposerSession
     let presentation: FloatingPresentation
+    let size: FloatingPanelSize
     let onGlassFrame: (CGRect) -> Void
     let onPickerFrame: (CGRect) -> Void
     let openInWindow: (UUID) -> Void
@@ -247,6 +261,7 @@ private struct FloatingRootView: View {
             VStack(alignment: .trailing, spacing: 10) {
                 ReplyView(
                     chat: chat, streamingReplyID: bar.streamingReplyID, canRegenerate: bar.canRegenerate,
+                    messagesHeight: size.shownMessagesHeight,
                     onNewChat: { withAnimation(ComposerMotion.layout(reduceMotion: reduceMotion)) { bar.startNewChat() } },
                     onOpenInWindow: { if let chat { openInWindow(chat.id) } },
                     onClose: close,
@@ -255,9 +270,10 @@ private struct FloatingRootView: View {
                     PromptBarView(session: bar, docked: chat != nil, embedded: true,
                                   sendAnimation: ComposerMotion.layout(reduceMotion: reduceMotion))
                 }
+                .overlay { if chat != nil { PanelResizeHandles(size: size) } }
                 .glowAnchor()
             }
-            .frame(width: FloatingPanelController.contentWidth)
+            .frame(width: size.shownWidth)
             .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { onGlassFrame($0) }
             .padding(FloatingPanelController.glassInset)
             // Pinned to the bottom of the tall panel, so growth only ever goes upward. The

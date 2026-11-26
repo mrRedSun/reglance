@@ -201,7 +201,8 @@ final class PromptTextView: NSTextView {
     /// sooner it throws the recording away.
     override func keyDown(with event: NSEvent) {
         if takesAsShortcut(event) { return }
-        if Self.isReturn(event) {
+        // Text an input method is still composing: Return confirms it there, nothing more.
+        if Self.isReturn(event), !hasMarkedText() {
             if !event.modifierFlags.intersection([.option, .shift]).isEmpty {
                 super.insertNewline(nil)
             } else if !event.isARepeat {

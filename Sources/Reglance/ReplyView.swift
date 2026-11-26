@@ -8,6 +8,9 @@ struct ReplyView<Bar: View>: View {
     let chat: Chat?
     let streamingReplyID: UUID?
     let canRegenerate: Bool
+    /// The message area's height (`FloatingPanelSize`). Even a short chat opens at it, so
+    /// there's room to read.
+    let messagesHeight: CGFloat
     var onNewChat: () -> Void
     var onOpenInWindow: () -> Void
     var onClose: () -> Void
@@ -15,11 +18,8 @@ struct ReplyView<Bar: View>: View {
     @ViewBuilder var bar: Bar
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    /// The message area opens at this fixed height so even short chats have room to read.
-    private let scrollHeight: CGFloat = 470
 
     var body: some View {
-        let messagesHeight = scrollHeight
         VStack(spacing: 0) {
             // The composer remains the same child before and after the first send.
             // Only the content above it is inserted; the glass is never swapped out.
@@ -107,6 +107,18 @@ struct MessageView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private let optionKey = OptionKey.shared
 
+    struct Actions: Equatable {
+        var copy: Bool
+        var regenerate: Bool
+    }
+
+    /// The buttons under a finished reply. Copy needs text; Regenerate is for the last reply,
+    /// including one that failed before any text arrived.
+    static func actions(for message: Message, isStreaming: Bool, isLast: Bool, canRegenerate: Bool) -> Actions {
+        guard !isStreaming else { return Actions(copy: false, regenerate: false) }
+        return Actions(copy: !message.text.isEmpty, regenerate: isLast && canRegenerate)
+    }
+
     var body: some View {
         switch message.role {
         case .user:
@@ -150,11 +162,14 @@ struct MessageView: View {
                         .font(.system(size: 12))
                         .foregroundStyle(.secondary)
                 }
-                if !isStreaming, !message.text.isEmpty {
+                let actions = Self.actions(for: message, isStreaming: isStreaming, isLast: isLast, canRegenerate: canRegenerate)
+                if actions.copy || actions.regenerate {
                     let showsStats = optionKey.isHeld && message.usage != nil
                     HStack(spacing: 2) {
-                        CopyButton(help: "Copy") { [message.text as NSString] }
-                        if isLast, canRegenerate {
+                        if actions.copy {
+                            CopyButton(help: "Copy") { [message.text as NSString] }
+                        }
+                        if actions.regenerate {
                             HeaderButton(systemName: "arrow.clockwise", help: "Regenerate", size: 24, action: onRegenerate)
                         }
                         if showsStats, let usage = message.usage {

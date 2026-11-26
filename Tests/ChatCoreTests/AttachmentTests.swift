@@ -65,3 +65,11 @@ import Testing
 
     #expect(throws: AttachmentError.unsupported(name: "x.png")) { try AttachmentDraft(imageData: Data([0, 1]), name: "x.png") }
 }
+
+@Test func textCheckToleratesACharacterCutAtTheSampleEnd() {
+    // 4095 ASCII bytes, then a two-byte "ї": the 4096-byte sample ends mid-character.
+    let data = Data((String(repeating: "a", count: 4095) + "їжак").utf8)
+    #expect(AttachmentDraft.looksLikeText(data))
+    #expect(!AttachmentDraft.looksLikeText(Data([0x61, 0x00, 0x62])))
+    #expect(!AttachmentDraft.looksLikeText(Data([0xFF, 0xFE, 0xFD, 0x61])))
+}

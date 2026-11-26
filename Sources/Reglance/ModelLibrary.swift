@@ -140,6 +140,9 @@ struct ModelLock {
     /// The model agent mode replaced, while it's replaced.
     var switchedFrom: ChatModel? { saved?.model }
 
+    /// A model the composer chose since (an opened chat's, or the last choice) replaces it.
+    mutating func forget() { saved = nil }
+
     mutating func apply(_ backend: Backend?, chat: Chat?, model: inout ChatModel, effort: inout Effort,
                         library: ModelLibrary = .shared) {
         guard let backend else {

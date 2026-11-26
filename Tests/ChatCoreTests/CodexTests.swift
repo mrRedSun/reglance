@@ -296,3 +296,22 @@ private let codex = URL(filePath: "/opt/homebrew/bin/codex")
     #expect(report.checks[2].status == .failed)
     #expect(report.checks[2].detail.contains("sign in"))
 }
+
+@Test func lockdownFindsMCPServersWrittenAsKeysToo() {
+    let config = """
+        model = "gpt-6-astra"
+        mcp_servers.root_dotted.command = "a"
+        [mcp_servers.'single quoted']
+        command = "b"
+        [mcp_servers]
+        inline = { command = "c", args = [
+          "--name = not a server",
+        ] }
+          "quoted inline" = { command = "d" }
+        dotted.command = "e"
+        [profiles.work]
+        mcp_servers.not_root.command = "f"
+        """
+    #expect(CodexLockdown.mcpServerNames(in: config)
+        == ["root_dotted", "\"single quoted\"", "inline", "\"quoted inline\"", "dotted"])
+}

@@ -1,5 +1,4 @@
 import AppKit
-import Carbon.HIToolbox
 import ChatCore
 import Observation
 import ServiceManagement
@@ -56,20 +55,36 @@ final class LoginSettings {
 final class ProviderDoctor {
     private(set) var reports: [Backend: DoctorReport] = [:]
     private(set) var isRunning = false
+    private let enabledBackends: () -> [Backend]
+    private let check: @Sendable (Backend) async -> DoctorReport
+    private let refresh: () async -> Void
+    private var needsRerun = false
+
+    init(enabledBackends: @escaping () -> [Backend] = {
+        Backend.allCases.filter { ModelLibrary.shared.isEnabled($0) }
+    }, check: @escaping @Sendable (Backend) async -> DoctorReport = { await $0.doctor() },
+         refresh: @escaping () async -> Void = { await ModelLibrary.shared.refresh(force: true) }) {
+        self.enabledBackends = enabledBackends
+        self.check = check
+        self.refresh = refresh
+    }
 
     func run() async {
-        guard !isRunning else { return }
+        guard !isRunning else { needsRerun = true; return }
         isRunning = true
         defer { isRunning = false }
-        await withTaskGroup(of: (Backend, DoctorReport).self) { group in
-            // A switched-off backend's CLI isn't run at all.
-            for backend in Backend.allCases where ModelLibrary.shared.isEnabled(backend) {
-                group.addTask { (backend, await backend.doctor()) }
+        repeat {
+            needsRerun = false
+            await withTaskGroup(of: (Backend, DoctorReport).self) { group in
+                // A switched-off backend's CLI isn't run at all.
+                for backend in enabledBackends() {
+                    group.addTask { [check] in (backend, await check(backend)) }
+                }
+                for await (backend, report) in group { reports[backend] = report }
             }
-            for await (backend, report) in group { reports[backend] = report }
-        }
-        // A backend that was just installed or signed in shows up in the picker.
-        await ModelLibrary.shared.refresh(force: true)
+            // A backend that was just installed or signed in shows up in the picker.
+            await refresh()
+        } while needsRerun
     }
 }
 
@@ -317,44 +332,18 @@ private extension DoctorCheck.Status {
     }
 }
 
-/// Click, then press the new shortcut. Keys go to a local monitor while recording, so the
-/// shortcut is captured instead of typed or run as a menu command.
+/// Click, then press the new shortcut (`HotKeySettings.recordKey`).
 private struct ShortcutRecorder: View {
     let settings: HotKeySettings
-    @State private var monitor: Any?
 
     var body: some View {
         Button(settings.isRecording ? "Type Shortcut…" : settings.combo.displayString) {
-            settings.isRecording ? stop() : start()
+            settings.isRecording ? settings.cancelRecording() : settings.startRecording()
         }
         .frame(minWidth: 110)
-        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didResignKeyNotification)) { _ in stop() }
-        .onDisappear { stop() }
-    }
-
-    private func start() {
-        settings.startRecording()
-        monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
-            let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
-            if event.keyCode == UInt16(kVK_Escape), flags.isDisjoint(with: [.command, .option, .control, .shift]) {
-                stop()
-            } else if let combo = HotKeyCombo(event: event) {
-                removeMonitor()
-                settings.record(combo)
-            } else {
-                NSSound.beep()
-            }
-            return nil
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didResignKeyNotification)) { _ in
+            settings.cancelRecording()
         }
-    }
-
-    private func stop() {
-        removeMonitor()
-        settings.cancelRecording()
-    }
-
-    private func removeMonitor() {
-        if let monitor { NSEvent.removeMonitor(monitor) }
-        monitor = nil
+        .onDisappear { settings.cancelRecording() }
     }
 }

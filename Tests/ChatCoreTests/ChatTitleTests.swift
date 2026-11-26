@@ -77,3 +77,11 @@ private func titling(_ title: String?) -> ScriptedClient {
     for _ in 0..<10 { await Task.yield() }
     #expect(controller.pendingTitleCount == 0)
 }
+
+@Test func cleaningKeepsCharactersThatBelongToTheTitle() {
+    #expect(ChatTitle.clean("Async in C#") == "Async in C#")
+    #expect(ChatTitle.clean(".NET 9 features") == ".NET 9 features")
+    #expect(ChatTitle.clean("Students' loans") == "Students' loans")
+    #expect(ChatTitle.clean("## **Dog breeds**") == "Dog breeds")
+    #expect(ChatTitle.clean("'Quoted title'") == "Quoted title")
+}

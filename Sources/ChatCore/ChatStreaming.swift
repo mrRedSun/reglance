@@ -18,18 +18,30 @@ public enum ChatEvent: Equatable, Sendable {
     /// The CLI took the oldest message steered into this turn (`Steering`); what follows
     /// answers it, in a new reply.
     case steered
+    /// The reply so far failed, and the turn goes on with a steered message (`.steered`
+    /// follows). An error that ends the turn is the stream's own instead.
+    case failed(String)
 }
 
 /// Messages the person sends while a reply streams, added to the running turn (steering).
 /// The controller makes one per turn. The client opens it once its CLI can take a message
 /// mid-turn, reports each message the CLI takes with a `.steered` event, and closes it
 /// when the turn is done.
+///
+/// A `.steered` event doesn't say which message the CLI took, so the controller matches it
+/// to the oldest one waiting. That holds because messages reach the CLI one at a time, in
+/// the order they were steered, and once one doesn't (`holdBack`, or the CLI refused it),
+/// none after it does either.
 public final class Steering: @unchecked Sendable {
     public typealias Deliver = @Sendable ([ContentBlock]) async -> Bool
 
     private let lock = NSLock()
     private var deliver: Deliver?
     private var isClosed = false
+    /// Set once a message couldn't be handed over: later ones wait for the next turn too.
+    private var isHeld = false
+    /// The latest message's hand-over; the next one starts after it.
+    private var last: Task<Bool, Never>?
     /// Messages being handed to the CLI.
     private var inFlight = 0
     /// Messages the CLI accepted but hasn't taken yet.
@@ -43,33 +55,54 @@ public final class Steering: @unchecked Sendable {
         lock.withLock { self.deliver = deliver }
     }
 
-    /// Adds `content` to the running turn, waiting for it to open. False when the turn
-    /// ended first or the CLI refused; the message then belongs to the next turn.
-    public func steer(_ content: [ContentBlock]) async -> Bool {
+    /// Adds `content` to the running turn, after the messages steered before it, once the
+    /// turn opens. The task returns false when the turn ended first or this or an earlier
+    /// message wasn't accepted; the message then belongs to the next turn.
+    @discardableResult
+    public func steer(_ content: [ContentBlock]) -> Task<Bool, Never> {
+        lock.withLock {
+            let previous = last
+            let task = Task {
+                _ = await previous?.value
+                return await self.handOver(content)
+            }
+            last = task
+            return task
+        }
+    }
+
+    /// A message the caller can't send: it and every later one wait for the next turn.
+    public func holdBack() {
+        lock.withLock { isHeld = true }
+    }
+
+    private func handOver(_ content: [ContentBlock]) async -> Bool {
         var deliver: Deliver?
         while deliver == nil {
-            let state: (closed: Bool, deliver: Deliver?) = lock.withLock {
-                guard !isClosed else { return (true, nil) }
-                if let deliver = self.deliver { inFlight += 1 }
+            let state: (refused: Bool, deliver: Deliver?) = lock.withLock {
+                guard !isClosed, !isHeld else { return (true, nil) }
+                if self.deliver != nil { inFlight += 1 }
                 return (false, self.deliver)
             }
-            if state.closed { return false }
+            if state.refused { return false }
             deliver = state.deliver
             if deliver == nil { try? await Task.sleep(for: .milliseconds(10)) }
         }
         let accepted = await deliver!(content)
         lock.withLock {
             inFlight -= 1
-            if accepted { queued += 1 }
+            if accepted { queued += 1 } else { isHeld = true }
         }
         return accepted
     }
 
-    /// Counts the messages the CLI took (`.steered` among `events`).
+    /// Counts the messages the CLI took (`.steered` among `events`). The CLI can report one
+    /// before the request that handed it over returns, so the count dips below zero until
+    /// that delivery adds it; `close` waits for deliveries first.
     func noteTaken(_ events: [ChatEvent]) {
         let taken = events.count { $0 == .steered }
         guard taken > 0 else { return }
-        lock.withLock { queued = max(0, queued - taken) }
+        lock.withLock { queued -= taken }
     }
 
     /// The CLI says the turn is done. Waits for messages still being handed over, then
@@ -78,7 +111,7 @@ public final class Steering: @unchecked Sendable {
         while true {
             let state: Bool? = lock.withLock {
                 guard inFlight == 0 else { return nil }
-                if queued == 0 { isClosed = true }
+                if queued <= 0 { isClosed = true }
                 return isClosed
             }
             if let state { return state }
@@ -167,11 +200,13 @@ struct TurnState: Sendable {
     }
 
     /// The CLI took a steered message: a new reply starts, with its own text and ending.
+    /// An error the reply so far ended with stays on it.
     mutating func steered() -> [ChatEvent] {
+        let failure = errorMessage.map { [ChatEvent.failed($0)] } ?? []
         text = ""
         isFinished = false
         errorMessage = nil
-        return [.steered]
+        return failure + [.steered]
     }
 
     /// Text after a tool call or a second message starts a new paragraph.

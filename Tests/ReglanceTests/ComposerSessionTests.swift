@@ -105,4 +105,52 @@ struct ComposerSessionTests {
         composer.applyModelLock()
         #expect(composer.model == codex)
     }
+
+    @Test func theModelLockIsNotRecordedAsTheLastChoice() {
+        let defaults = testDefaults()
+        let composer = ComposerSession(chats: makeChats(), lastChoice: LastModelChoice(defaults: defaults))
+        let codex = ChatModel(backend: .codex, id: "gpt-5.5")
+        composer.model = codex
+        composer.effort = .high
+        composer.agentDirectory = testDirectory()
+        composer.applyModelLock()
+        #expect(composer.model.backend == .claude)
+        // The other window's next new chat still starts on what the person chose.
+        #expect(LastModelChoice(defaults: defaults).model == codex)
+        #expect(LastModelChoice(defaults: defaults).effort == .high)
+    }
+
+    @Test func adoptingAChoiceFromTheOtherWindowKeepsANewAgentChatOnClaude() {
+        let defaults = testDefaults()
+        let composer = ComposerSession(chats: makeChats(), lastChoice: LastModelChoice(defaults: defaults))
+        composer.agentDirectory = testDirectory()
+        composer.applyModelLock()
+        // Picked in the chats window while the bar was hidden in agent mode.
+        let codex = ChatModel(backend: .codex, id: "gpt-5.5")
+        LastModelChoice(defaults: defaults).model = codex
+        composer.adoptLastChoice()
+        #expect(composer.model.backend == .claude)
+        composer.agentDirectory = nil
+        composer.applyModelLock()
+        #expect(composer.model == codex, "Turning agent mode off gives the adopted choice back")
+    }
+
+    @Test func aNewerChoiceWinsOverTheModelAnEarlierAgentChatReplaced() async {
+        let defaults = testDefaults()
+        let chats = makeChats(client: DemoClient(wordDelay: .zero))
+        let composer = ComposerSession(chats: chats, lastChoice: LastModelChoice(defaults: defaults))
+        composer.model = ChatModel(backend: .codex, id: "gpt-5.5")
+        composer.agentDirectory = testDirectory("agent")
+        composer.applyModelLock()
+        composer.text = "List the files"
+        composer.send()
+        if let id = composer.chatID { await chats.waitForReply(id) }
+        // Chosen in the chats window afterwards.
+        LastModelChoice(defaults: defaults).model = .opus
+        LastModelChoice(defaults: defaults).effort = .high
+
+        composer.open(nil)
+        composer.applyModelLock() // what the bar does when the locked backend changes
+        #expect(composer.model == .opus && composer.effort == .high)
+    }
 }

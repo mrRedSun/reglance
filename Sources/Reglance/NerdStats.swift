@@ -117,7 +117,7 @@ struct NerdStatsView: View {
     static func count(_ value: Int) -> String {
         switch value {
         case ..<1000: "\(value)"
-        case ..<1_000_000: compact(Double(value) / 1000) + "k"
+        case ..<999_500: compact(Double(value) / 1000) + "k"
         default: compact(Double(value) / 1_000_000) + "M"
         }
     }

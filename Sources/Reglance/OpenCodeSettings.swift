@@ -55,12 +55,17 @@ struct OpenCodeModelSettings: View {
             .sorted { $0.provider < $1.provider }
     }
 
+    static func savedSelection(_ enabled: Set<String>, available: [ModelOption]) -> [String] {
+        let visible = available.map(\.model.id).filter(enabled.contains)
+        return visible + enabled.subtracting(visible).sorted()
+    }
+
     private func binding(for id: String) -> Binding<Bool> {
         Binding(
             get: { enabled.contains(id) },
             set: { isOn in
                 if isOn { enabled.insert(id) } else { enabled.remove(id) }
-                OpenCodeBackend.enabledModels = (available ?? []).map(\.model.id).filter(enabled.contains)
+                OpenCodeBackend.enabledModels = Self.savedSelection(enabled, available: available ?? [])
                 Task { await ModelLibrary.shared.refresh([.opencode], force: true) }
             }
         )

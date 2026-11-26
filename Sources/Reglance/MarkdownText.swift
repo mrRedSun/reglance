@@ -67,9 +67,15 @@ struct MarkdownText: View {
         }
     }
 
-    private static func inline(_ text: String) -> AttributedString {
+    static func inline(_ text: String) -> AttributedString {
         let options = AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
-        return (try? AttributedString(markdown: text, options: options)) ?? AttributedString(text)
+        var result = (try? AttributedString(markdown: text, options: options)) ?? AttributedString(text)
+        for run in result.runs {
+            if let link = run.link, !["http", "https", "mailto"].contains(link.scheme?.lowercased() ?? "") {
+                result[run.range].link = nil
+            }
+        }
+        return result
     }
 }
 
@@ -96,7 +102,8 @@ enum MarkdownBlock: Equatable {
         var blocks: [MarkdownBlock] = []
         var paragraph: [String] = []
         var items: [ListItem] = []
-        var code: [String]?   // non-nil while inside a ``` fence
+        var code: [String]?   // non-nil while inside a backtick fence
+        var fenceLength = 0
         var table: Table?     // non-nil after a header row and its |---| separator
 
         func flush() {
@@ -107,17 +114,22 @@ enum MarkdownBlock: Equatable {
 
         for line in text.split(separator: "\n", omittingEmptySubsequences: false).map(String.init) {
             let trimmed = line.trimmingCharacters(in: .whitespaces)
-            if trimmed.hasPrefix("```") {
-                if let lines = code {
+            let backticks = trimmed.prefix(while: { $0 == "`" }).count
+            if let lines = code {
+                if backticks >= fenceLength, trimmed.dropFirst(backticks).isEmpty {
                     blocks.append(.code(lines.joined(separator: "\n")))
                     code = nil
                 } else {
-                    flush()
-                    code = []
+                    code!.append(line)
                 }
                 continue
             }
-            if code != nil { code!.append(line); continue }
+            if backticks >= 3 {
+                flush()
+                fenceLength = backticks
+                code = []
+                continue
+            }
 
             if table != nil, trimmed.contains("|") {
                 table!.rows.append(cells(trimmed))

@@ -35,6 +35,17 @@ struct AgentShortcutTests {
         #expect(typing.agentDirectory == nil)
     }
 
+    @Test func slashInAnOpenChatIsTyped() async {
+        let chats = makeChats(client: DemoClient(wordDelay: .zero))
+        let id = chats.send("Hi", model: .sonnet, to: nil)
+        await chats.waitForReply(id)
+        let composer = composer(chats: chats)
+        composer.open(id)
+        #expect(!composer.slashTypedFirst(), "A follow-up may start with a slash")
+        #expect(composer.chatID == id, "The open chat stays open")
+        #expect(composer.agentDirectory == nil)
+    }
+
     @Test func deleteInAnEmptyComposerTurnsAgentModeOff() {
         let composer = composer()
         composer.agentDirectory = testDirectory()

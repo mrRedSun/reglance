@@ -28,15 +28,36 @@ enum CodexLockdown {
         return arguments
     }
 
-    /// Server names from `[mcp_servers.<name>]` headers, including sub-tables like
-    /// `[mcp_servers.<name>.env]`. Quoted names keep their quotes so `-c` parses them.
+    /// Server names, however the config writes them: `[mcp_servers.<name>]` headers (and
+    /// sub-tables like `[mcp_servers.<name>.env]`), keys in an `[mcp_servers]` table, and
+    /// `mcp_servers.<name>.…` keys before any table. Quoted names get double quotes so `-c`
+    /// parses them.
     static func mcpServerNames(in config: String) -> [String] {
-        let pattern = /^\s*\[\s*mcp_servers\.("[^"]+"|[A-Za-z0-9_-]+)/
+        let header = /^\s*\[\s*mcp_servers\s*\.\s*("[^"]+"|'[^']+'|[A-Za-z0-9_-]+)/
+        let serversTable = /^\s*\[\s*mcp_servers\s*\]/
+        let rootKey = /^\s*mcp_servers\s*\.\s*("[^"]+"|'[^']+'|[A-Za-z0-9_-]+)\s*[.=]/
+        // A value continuing on later lines ("--flag",) has no `=` or `.` after its string.
+        let tableKey = /^\s*("[^"]+"|'[^']+'|[A-Za-z0-9_-]+)\s*[.=]/
+        enum Table { case root, servers, other }
+        var table = Table.root
         var names: [String] = []
-        for line in config.split(whereSeparator: \.isNewline) {
-            guard let match = String(line).firstMatch(of: pattern) else { continue }
-            let name = String(match.output.1)
-            if !names.contains(name) { names.append(name) }
+        for line in config.split(whereSeparator: \.isNewline).map(String.init) {
+            var name: Substring?
+            if let match = line.firstMatch(of: header) {
+                table = .other
+                name = match.output.1
+            } else if line.firstMatch(of: serversTable) != nil {
+                table = .servers
+            } else if line.trimmingCharacters(in: .whitespaces).hasPrefix("[") {
+                table = .other
+            } else if table == .root, let match = line.firstMatch(of: rootKey) {
+                name = match.output.1
+            } else if table == .servers, let match = line.firstMatch(of: tableKey) {
+                name = match.output.1
+            }
+            guard var name else { continue }
+            if name.hasPrefix("'") { name = "\"" + name.dropFirst().dropLast() + "\"" }
+            if !names.contains(String(name)) { names.append(String(name)) }
         }
         return names
     }
@@ -64,6 +85,7 @@ final class CodexServer: @unchecked Sendable {
     private var nextID = 1
     private var responses: [Int: [String: Any]] = [:]
     private var errorOutput = ""
+    private let errorReader: Task<String, Never>
     private let notificationContinuation: AsyncStream<SendableJSON>.Continuation
     let notifications: AsyncStream<SendableJSON>
 
@@ -84,18 +106,21 @@ final class CodexServer: @unchecked Sendable {
         try process.run()
         _ = Subprocess.ignoreBrokenPipe
 
+        errorReader = Task.detached { await Subprocess.readAll(stderr.fileHandleForReading) }
         let continuation = notificationContinuation
         Task.detached { [weak self] in
             for await line in Subprocess.lines(of: stdout.fileHandleForReading) {
                 guard let object = try? JSONSerialization.jsonObject(with: line) as? [String: Any] else { continue }
                 self?.receive(object, continuation: continuation)
             }
+            await self?.waitForErrorOutput()
             continuation.finish()
         }
-        Task.detached { [weak self] in
-            let text = await Subprocess.readAll(stderr.fileHandleForReading)
-            self?.lock.withLock { self?.errorOutput = text }
-        }
+    }
+
+    private func waitForErrorOutput() async {
+        let text = await errorReader.value
+        lock.withLock { errorOutput = text }
     }
 
     /// A response answers one of our requests; anything with a method is a notification
@@ -132,7 +157,10 @@ final class CodexServer: @unchecked Sendable {
                 }
                 return response["result"] as? [String: Any] ?? [:]
             }
-            guard process.isRunning else { throw ChatError.failed(exitMessage) }
+            guard process.isRunning else {
+                await waitForErrorOutput()
+                throw ChatError.failed(exitMessage)
+            }
             try await Task.sleep(for: .milliseconds(10))
         }
     }

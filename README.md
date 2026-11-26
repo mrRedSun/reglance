@@ -151,6 +151,7 @@ Your chats stay in `~/Library/Application Support/Reglance`. Delete that folder 
 | --- | --- |
 | ⌥Space | Show or hide the bar (change it in Settings) |
 | Return | Send |
+| Return while a reply streams | Add to your question; the reply takes it into account |
 | Hold Return | Talk; let go after 2 seconds to send what you said |
 | ⌘⇧D | Start or stop dictation |
 | Hold ⌥ | Show tokens, context left and cost under replies |
@@ -159,6 +160,7 @@ Your chats stay in `~/Library/Application Support/Reglance`. Delete that folder 
 | ⌘N | New chat |
 | ⌘O | Open the chat in the chats window |
 | ⌘⇧A | Turn agent mode on or off (starts a new chat) |
+| / in a new chat's empty composer | Turn agent mode on; Delete turns it off again |
 | ⌘, | Settings |
 
 ## More details
@@ -170,7 +172,7 @@ Right-click a chat in the sidebar to rename, pin, archive or delete it. Pinned c
 
 The model picker has a section for each backend and separate Model and Effort choices. Models, their names and the efforts they accept come from each CLI, and only the newest of each Claude and OpenAI family is offered. Automatic uses the CLI's default effort. A chat stays on the backend it started on.
 
-The floating bar reopens on your last chat. After it has been hidden for 5 minutes it starts a new one; your draft stays, and you can change the wait or turn it off in Settings. Drag the floating bar by its title, or by the top or left edge of the collapsed bar. Images are scaled down to 1568px on the long edge. PDFs and other files can be up to 10 MB, and text files up to 1 MB.
+The floating bar reopens on your last chat. After it has been hidden for 5 minutes it starts a new one; your draft stays, and you can change the wait or turn it off in Settings. Drag the floating bar by its title, or by the top or left edge of the collapsed bar. Drag the open panel's top edge, sides or top corners to resize it; it keeps that size until you resize it again. Images are scaled down to 1568px on the long edge. PDFs and other files can be up to 10 MB, and text files up to 1 MB.
 
 ReGlance is a regular Mac app with a Dock icon, a chats window and a menu bar icon. Closing the chats window keeps the bar available; ⌘Q quits. Settings has three tabs. General: Open at login, the ⌥Space shortcut, when the bar starts a new chat, and personal preferences. Agent Mode: permissions. Providers: whether Claude Code, Codex and OpenCode are installed and signed in (with the full `claude doctor` report), a switch to turn Codex or OpenCode off, and which OpenCode models the picker shows.
 

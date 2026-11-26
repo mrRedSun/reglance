@@ -296,6 +296,7 @@ public struct OpenCodeClient: ChatStreamingClient {
 
     private func run(content: [ContentBlock], model: ChatModel, effort: Effort, resume sessionID: String?,
                      steering: Steering, continuation: AsyncThrowingStream<ChatEvent, Error>.Continuation) async throws {
+        defer { steering.end() }
         guard let executable = OpenCodeBackend.executableURL() else { throw ChatError.cliNotFound(.opencode) }
         let modelRef = try Self.modelRef(model, effort: effort)
         let files = TemporaryFiles()
@@ -334,21 +335,43 @@ public struct OpenCodeClient: ChatStreamingClient {
 
         var parser = OpenCodeStreamParser(sessionID: id)
         parser.contextWindow = await Self.contextWindow(of: model, connection: connection)
-        try await withTaskCancellationHandler {
-            for try await event in events {
-                let chatEvents = parser.consume(event.value)
-                if parser.violation != nil {
-                    _ = try? await connection.send("POST", "/api/session/\(id)/interrupt")
+        do {
+            try await withTaskCancellationHandler {
+                for try await event in events {
+                    let chatEvents = parser.consume(event.value)
+                    steering.noteTaken(chatEvents)
+                    try parser.turn.deliver(chatEvents, to: continuation)
+                    // A message steered just as the turn ended runs next, in the same stream.
+                    if parser.isFinished {
+                        let done = parser.droppedSteers ? true : await steering.close()
+                        if done {
+                            steering.end()
+                            break
+                        }
+                    }
                 }
-                steering.noteTaken(chatEvents)
-                try parser.turn.deliver(chatEvents, to: continuation)
-                // A message steered just as the turn ended runs next, in the same stream.
-                if parser.isFinished, await steering.close() { break }
+            } onCancel: {
+                steering.end()
             }
-        } onCancel: {
-            Task { _ = try? await connection.send("POST", "/api/session/\(id)/interrupt") }
+            try parser.turn.finish(orElse: "OpenCode stopped before the reply was complete.")
+        } catch {
+            await Self.stopTurn(steering: steering) {
+                _ = try? await connection.send("POST", "/api/session/\(id)/interrupt")
+            }
+            throw error
         }
-        try parser.turn.finish(orElse: "OpenCode stopped before the reply was complete.")
+        steering.end()
+        _ = await steering.close()
+    }
+
+    /// Refuse new prompts, finish any POST already in flight, then stop the session. An
+    /// earlier interrupt could leave a late POST waking the old session after we leave it.
+    static func stopTurn(steering: Steering, interrupt: @escaping @Sendable () async -> Void) async {
+        steering.end()
+        await Task.detached {
+            _ = await steering.close()
+            await interrupt()
+        }.value
     }
 
     struct TemporaryFile {
@@ -455,6 +478,9 @@ struct OpenCodeStreamParser {
     private var usage: TokenUsage?
     /// Prompts OpenCode took from the session's inbox: the turn's own, then steered ones.
     private var deliveredPrompts = 0
+    /// OpenCode interrupted the reply itself, which empties the inbox: a steered prompt it
+    /// accepted won't run, so the turn doesn't wait for it.
+    private(set) var droppedSteers = false
 
     static let allowedTools: [String: String] = ["webfetch": "WebFetch", "websearch": "WebSearch"]
 
@@ -528,6 +554,7 @@ struct OpenCodeStreamParser {
             return []
         case "session.execution.interrupted":
             turn.isFinished = true
+            droppedSteers = true
             turn.errorMessage = Self.interruption(reason: data["reason"] as? String)
             return []
         default:

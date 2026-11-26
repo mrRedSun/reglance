@@ -38,6 +38,9 @@ public struct ClaudeClient: ChatStreamingClient {
             args += [
                 "--append-system-prompt", SystemPrompt.agentAppendix(preferences: preferences),
                 "--permission-mode", agent.cliMode,
+                // There is no prompt UI here. The CLI cancels MCP elicitation and denies
+                // anything auto mode or hooks couldn't decide, instead of waiting on stdin.
+                "--permission-prompts", "none",
             ]
         } else {
             args += [
@@ -267,6 +270,9 @@ public struct StreamParser: Sendable {
     private var lastCallContext: Int?
     /// Messages the CLI echoed as it took them: the turn's own, then steered ones.
     private var replayedMessages = 0
+    /// The CLI's cost so far: its `result` reports the whole process's, and a steered
+    /// message the turn ended before taking runs as another turn in the same process.
+    private var costBefore = 0.0
 
     public init() {}
 
@@ -316,7 +322,10 @@ public struct StreamParser: Sendable {
             return [.session(id: id)]
 
         case "user" where object["isReplay"] as? Bool == true:
-            // Tool results are user messages too, but never replays.
+            // Tool results are user messages too, but never replays. A finished background
+            // task (agent chats) is echoed like a message, but the person didn't send it.
+            let origin = (object["origin"] as? [String: Any])?["kind"] as? String
+            guard object["isSynthetic"] as? Bool != true, origin != "task-notification" else { return [] }
             replayedMessages += 1
             return replayedMessages > 1 ? turn.steered() : []
 
@@ -365,7 +374,13 @@ public struct StreamParser: Sendable {
                 return []
             }
             var events: [ChatEvent] = []
-            if let usage = usage(fromResult: object) { events.append(.usage(usage)) }
+            if var usage = usage(fromResult: object) {
+                if let total = usage.cost {
+                    usage.cost = total - costBefore
+                    costBefore = total
+                }
+                events.append(.usage(usage))
+            }
             // No partial messages arrived (e.g. an older CLI): emit the whole reply at once.
             if text.isEmpty { events += turn.append(result) }
             events.append(.finished(sessionID: id))

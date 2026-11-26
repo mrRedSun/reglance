@@ -115,6 +115,7 @@ final class Dictation {
 
     /// Stops at once and drops anything still being recognized.
     func cancel() {
+        error = nil
         guard let recognizer else { return }
         self.recognizer = nil
         state = .off
