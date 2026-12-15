@@ -15,13 +15,19 @@ final class FloatingPanel: NSPanel {
         isOpaque = false
         backgroundColor = .clear
         hasShadow = false            // the glass draws its own shadow
-        isMovableByWindowBackground = true
         hidesOnDeactivate = false
         isReleasedWhenClosed = false
     }
 
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { false }
+
+    /// Moves the panel when its glass is dragged, see `FloatingPanelController.drag(to:)`.
+    weak var controller: FloatingPanelController?
+
+    /// AppKit keeps a window's top edge below the menu bar. Here that edge is the top of the
+    /// transparent frame, so the controller keeps the glass on screen instead.
+    override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect { frameRect }
 }
 
 /// Whether the floating bar's glass is shown, for the open and close bloom.
@@ -44,6 +50,9 @@ final class FloatingPanelController {
     private var hasPosition = false
     private var presentationGeneration = 0
     private var mouseMonitors: [Any] = []
+    /// Where a move began: the pointer and the panel's origin, in screen points. Nil while
+    /// the panel isn't being dragged.
+    private var dragStart: (mouse: NSPoint, origin: NSPoint)?
     /// The glass in the hosting view's coordinates, reported by SwiftUI.
     private var glassFrame: CGRect = .zero
     /// The picker card in the hosting view's coordinates; empty while it's closed.
@@ -78,10 +87,12 @@ final class FloatingPanelController {
             bar: composer, presentation: presentation, size: size,
             onGlassFrame: { [weak self] in
                 self?.glassFrame = $0
+                self?.fitToScreen()
                 self?.updateMousePassthrough()
             },
             onPickerFrame: { [weak self] in
                 self?.pickerFrame = $0
+                self?.fitToScreen()
                 self?.updateMousePassthrough()
             },
             openInWindow: openInWindow,
@@ -90,6 +101,7 @@ final class FloatingPanelController {
         let hosting = NSHostingView(rootView: root)
         hosting.sizingOptions = []   // fixed frame, see `windowHeight`
         panel.contentView = hosting
+        panel.controller = self
 
         let moves: NSEvent.EventTypeMask = [.mouseMoved, .leftMouseDragged]
         mouseMonitors = [
@@ -158,8 +170,9 @@ final class FloatingPanelController {
             if composer.chatID == nil { composer.adoptLastChoice() }
         }
         // First show, or the mouse moved to another display: place it there. Otherwise keep
-        // the spot the user dragged it to.
-        if !hasPosition || panel.screen?.frame != mouseScreen?.frame { positionOnActiveScreen() }
+        // the spot the user dragged it to. The glass's screen, not the panel's: a bar dragged to
+        // the top leaves most of the transparent frame on the display above, if there is one.
+        if !hasPosition || glassScreen?.frame != mouseScreen?.frame { positionOnActiveScreen() }
         WindowPresentation.prepare(panel)
         panel.makeKeyAndOrderFront(nil)
         composer.focusToken += 1
@@ -182,6 +195,7 @@ final class FloatingPanelController {
     func hide() {
         if panel.isVisible { hiddenAt = now() }
         size.endResize() // Hidden mid-drag, the mouse-up never arrives.
+        dragStart = nil
         composer.dictation.finish() // The microphone never stays on behind a hidden bar.
         presentationGeneration += 1
         panel.orderOut(nil)
@@ -226,13 +240,107 @@ final class FloatingPanelController {
         hasPosition = true
     }
 
+    // MARK: Moving
+
+    /// Moves the panel with the pointer, like dragging a window by its title bar. macOS's own
+    /// window drag stops the panel's top edge at the menu bar, and that edge is the top of the
+    /// tall transparent frame, far above the bar, so the bar could never rise past the lower
+    /// part of the screen. Moved here, the transparent frame may pass the top of the screen,
+    /// and the glass itself stops at the menu bar and the bottom of the screen.
+    func beginDrag(at mouse: NSPoint) {
+        dragStart = (mouse, panel.frame.origin)
+    }
+
+    func drag(to mouse: NSPoint) {
+        guard let dragStart else { return }
+        let origin = NSPoint(x: dragStart.origin.x + mouse.x - dragStart.mouse.x,
+                             y: dragStart.origin.y + mouse.y - dragStart.mouse.y)
+        let screen = NSScreen.screens.first { $0.frame.contains(mouse) } ?? panel.screen
+        panel.setFrameOrigin(NSPoint(x: origin.x, y: origin.y + correction(at: origin, on: screen)))
+        updateMousePassthrough()
+    }
+
+    func endDrag() {
+        guard dragStart != nil else { return }
+        dragStart = nil
+        fitToScreen()
+        updateMousePassthrough()
+    }
+
+    var isDragging: Bool { dragStart != nil }
+
+    /// The glass in screen points.
+    var glassOnScreen: CGRect { shownRect(at: panel.frame.origin, includingPicker: false) ?? .zero }
+
+    /// The glass, and the picker card while it's open, in screen points with the panel at `origin`.
+    private func shownRect(at origin: NSPoint, includingPicker: Bool = true) -> CGRect? {
+        guard let hosting = panel.contentView else { return nil }
+        let rects = (includingPicker ? [glassFrame, pickerFrame] : [glassFrame])
+            .filter { !$0.isEmpty }
+            .map { hosting.convert($0, to: nil).offsetBy(dx: origin.x, dy: origin.y) }
+        guard let first = rects.first else { return nil }
+        return rects.dropFirst().reduce(first) { $0.union($1) }
+    }
+
+    /// How far to move the panel up (positive) or down so what it shows stays between the
+    /// menu bar and the bottom of `screen`. When it's taller than the screen, the top wins,
+    /// so the header and close button stay reachable.
+    private func correction(at origin: NSPoint, on screen: NSScreen?) -> CGFloat {
+        guard let visible = screen?.visibleFrame, let shown = shownRect(at: origin) else { return 0 }
+        if shown.maxY > visible.maxY { return visible.maxY - shown.maxY }
+        if shown.minY < visible.minY { return visible.minY - shown.minY }
+        return 0
+    }
+
+    /// The screen the glass is on, which may differ from `panel.screen` once the transparent
+    /// frame reaches past the top of the screen.
+    private var glassScreen: NSScreen? {
+        let glass = glassOnScreen
+        return NSScreen.screens.first { $0.frame.contains(CGPoint(x: glass.midX, y: glass.midY)) } ?? panel.screen
+    }
+
+    /// After the panel moves or its glass changes: the message area gets the room between the
+    /// bar and the menu bar, and when even the smallest reply doesn't fit there (a reply
+    /// opening under a bar dragged to the top) or the model picker opens above a high bar,
+    /// the panel slides down to make room.
+    private func fitToScreen() {
+        guard panel.isVisible, dragStart == nil, !size.isResizing else { return }
+        updateMessagesLimit()
+        let dy = correction(at: panel.frame.origin, on: glassScreen)
+        guard dy != 0 else { return }
+        let frame = panel.frame.offsetBy(dx: 0, dy: dy)
+        if WindowPresentation.isHeadless || NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            panel.setFrame(frame, display: true)
+        } else {
+            NSAnimationContext.runAnimationGroup { context in
+                context.duration = 0.25
+                context.timingFunction = CAMediaTimingFunction(name: .easeOut)
+                panel.animator().setFrame(frame, display: true)
+            }
+        }
+        updateMessagesLimit(at: frame.origin)
+    }
+
+    /// The tallest message area that fits above the bar, within the panel's frame, and never
+    /// below the smallest reply size. An empty bar reserves the header and a full composer;
+    /// an open reply measures what it has.
+    private func updateMessagesLimit(at origin: NSPoint? = nil) {
+        guard let visible = glassScreen?.visibleFrame,
+              let glass = shownRect(at: origin ?? panel.frame.origin, includingPicker: false) else { return }
+        let reserve = composer.chat == nil ? Self.chromeHeight - 2 * (Self.margin + Self.glassInset)
+                                           : glass.height - size.shownMessagesHeight
+        let room = max(FloatingPanelSize.messageHeights.lowerBound, visible.maxY - glass.minY - reserve)
+        let limit = min(panel.frame.height - Self.chromeHeight, room)
+        if size.messagesHeightLimit != limit { size.messagesHeightLimit = limit }
+    }
+
     /// Clicks outside the glass go to the app underneath, so the large transparent panel
-    /// never blocks the screen around the bar. A resize keeps the mouse, even when the
-    /// pointer runs past the edge it drags.
+    /// never blocks the screen around the bar. A resize or move keeps the mouse, even when the
+    /// pointer runs past the glass.
     private func updateMousePassthrough() {
         guard panel.isVisible, let hosting = panel.contentView else { return }
         let mouse = panel.convertPoint(fromScreen: NSEvent.mouseLocation)
-        let ignores = !size.isResizing && ![glassFrame, pickerFrame].contains { rect in
+        let ignores = !size.isResizing && dragStart == nil && ![glassFrame, pickerFrame].contains { rect in
             !rect.isEmpty && hosting.convert(rect.insetBy(dx: -4, dy: -4), to: nil).contains(mouse)
         }
         if panel.ignoresMouseEvents != ignores { panel.ignoresMouseEvents = ignores }

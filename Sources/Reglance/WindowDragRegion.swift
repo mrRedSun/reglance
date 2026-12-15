@@ -1,18 +1,30 @@
 import AppKit
 import SwiftUI
 
-/// SwiftUI's hosting view consumes background mouse events, so
-/// isMovableByWindowBackground alone does not make a borderless panel draggable.
+/// The floating panel's empty glass, which moves the panel when dragged. SwiftUI's hosting
+/// view consumes background mouse events, and macOS's own window drag would stop the panel's
+/// tall transparent frame at the menu bar, so the panel moves itself.
 struct WindowDragRegion: NSViewRepresentable {
     func makeNSView(context: Context) -> WindowDragView { WindowDragView() }
     func updateNSView(_ nsView: WindowDragView, context: Context) {}
 }
 
 final class WindowDragView: NSView {
-    override var mouseDownCanMoveWindow: Bool { true }
+    private var controller: FloatingPanelController? { (window as? FloatingPanel)?.controller }
+
+    override var mouseDownCanMoveWindow: Bool { false }
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
     override func mouseDown(with event: NSEvent) {
-        window?.performDrag(with: event)
+        controller?.beginDrag(at: NSEvent.mouseLocation)
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        controller?.drag(to: NSEvent.mouseLocation)
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        controller?.endDrag()
     }
 
     override func resetCursorRects() {
