@@ -2,8 +2,8 @@
 class Reglance < Formula
   desc "Floating Liquid Glass chat bar for quick questions to Claude"
   homepage "https://github.com/mrRedSun/reglance"
-  url "https://github.com/mrRedSun/reglance/archive/refs/tags/v0.9.0.tar.gz"
-  sha256 "76e54b7a649a5cf8751910a8ac41a75eda951efe191111f23ae5738f03b3582e"
+  url "https://github.com/mrRedSun/reglance/archive/refs/tags/v0.10.0.tar.gz"
+  sha256 "a77a174864c11144d58a363f69024c8f13ee385110b5a4ef83a60d3715eff683"
   license "MIT"
   head "https://github.com/mrRedSun/reglance.git", branch: "main"
 
