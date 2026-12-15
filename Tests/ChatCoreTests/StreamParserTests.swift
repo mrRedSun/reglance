@@ -65,6 +65,27 @@ import Testing
     #expect(parser.text == "Checking.\n\n56 g.")
 }
 
+@MainActor @Test func aResolvedToolFillsInTheRunningStep() async throws {
+    let store = ChatStore.temporary()
+    defer { store.removeDirectory() }
+    let controller = ChatController(store: store, client: ScriptedClient([
+        .session(id: "s1"),
+        .tool(name: "WebSearch", detail: "swift"),
+        .text("Searching more."),
+        .tool(name: "WebSearch", detail: ""),
+        .toolResolved(name: "WebFetch", detail: "https://swift.org"),
+        .text(" Done."),
+        .finished(sessionID: "s1"),
+    ]))
+    let id = controller.send("Latest Swift?", model: .haiku, effort: .low, to: nil)
+    await controller.waitForReply(id)
+
+    let steps = try #require(controller.chat(id)?.messages.last?.toolSteps)
+    #expect(steps.map(\.name) == ["WebSearch", "WebFetch"])
+    #expect(steps.map(\.detail) == ["swift", "https://swift.org"])
+    #expect(steps.map(\.textOffset) == [0, "Searching more.".utf8.count])
+}
+
 @Test func systemPromptFillsRegionAndDate() {
     let date = ISO8601DateFormatter().date(from: "2026-11-15T12:00:00Z")!
     let prompt = SystemPrompt.make(now: date, locale: Locale(identifier: "en_US@rg=dezzzz"))

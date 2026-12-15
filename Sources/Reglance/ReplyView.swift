@@ -288,7 +288,7 @@ private struct StatusRow: View {
     }
 }
 
-private extension ToolStep {
+extension ToolStep {
     var isSearch: Bool { name == "WebSearch" }
     var isFetch: Bool { name == "WebFetch" }
     /// Agent tools that name a file show just its name.
@@ -297,13 +297,14 @@ private extension ToolStep {
     }
     /// One line in the expanded step list.
     var label: String {
-        if isSearch { return detail }
+        if isSearch { return detail.isEmpty ? "Searched the web" : detail }
         if isFetch { return host }
         return detail.isEmpty ? name : "\(name) \(shortDetail)"
     }
     /// The running step, e.g. "Searching "…"", "Reading example.com", "Bash git status".
+    /// Codex reports a search's query only once it's done, so until then it's "Searching the web".
     var liveLabel: String {
-        if isSearch { return "Searching \u{201C}\(detail)\u{201D}" }
+        if isSearch { return detail.isEmpty ? "Searching the web" : "Searching \u{201C}\(detail)\u{201D}" }
         if isFetch { return "Reading \(host)" }
         return label
     }

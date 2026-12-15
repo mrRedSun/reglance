@@ -96,6 +96,30 @@ let turnCompleted = #"{"jsonrpc":"2.0","method":"turn/completed","params":{"thre
     #expect(events.contains(.tool(name: "WebSearch", detail: "latest macOS release")))
 }
 
+/// Recorded (codex-cli 0.177): a search starts without its query, which comes with the
+/// completed item, as does a search that turned out to open or search within a page.
+@Test func aSearchGetsItsQueryWhenItCompletes() {
+    var parser = CodexStreamParser()
+    let events = consume([
+        #"{"method":"item/started","params":{"item":{"type":"webSearch","id":"w1","query":"","action":null,"results":null}}}"#,
+        #"{"method":"item/completed","params":{"item":{"type":"webSearch","id":"w1","query":"latest Swift release","action":{"type":"search","query":"latest Swift release","queries":null},"results":[]}}}"#,
+        #"{"method":"item/started","params":{"item":{"type":"webSearch","id":"w2","query":"","action":null}}}"#,
+        #"{"method":"item/completed","params":{"item":{"type":"webSearch","id":"w2","query":"","action":{"type":"openPage","url":"https://www.swift.org/blog/"}}}}"#,
+        #"{"method":"item/started","params":{"item":{"type":"webSearch","id":"w3","query":"","action":null}}}"#,
+        #"{"method":"item/completed","params":{"item":{"type":"webSearch","id":"w3","query":"","action":{"type":"findInPage","url":"https://swift.org/install","pattern":"6.4"}}}}"#,
+        turnCompleted,
+    ], into: &parser)
+
+    #expect(events.filter { if case .finished = $0 { false } else { true } } == [
+        .tool(name: "WebSearch", detail: ""),
+        .toolResolved(name: "WebSearch", detail: "latest Swift release"),
+        .tool(name: "WebSearch", detail: ""),
+        .toolResolved(name: "WebFetch", detail: "https://www.swift.org/blog/"),
+        .tool(name: "WebSearch", detail: ""),
+        .toolResolved(name: "WebFetch", detail: "https://swift.org/install"),
+    ])
+}
+
 @Test func reportsTurnFailure() {
     var parser = CodexStreamParser()
     consume([

@@ -11,6 +11,9 @@ public enum ChatEvent: Equatable, Sendable {
     /// The model started using a tool: `WebSearch` (detail = query), `WebFetch` (detail = URL),
     /// or in agent chats any Claude Code tool.
     case tool(name: String, detail: String)
+    /// What the last tool call turned out to be, from a backend that reports it only once
+    /// the call is done: Codex sends a search's query, or that it opened a page, at the end.
+    case toolResolved(name: String, detail: String)
     /// Token usage of the turn so far; a later report replaces an earlier one.
     case usage(TokenUsage)
     /// The reply is complete.

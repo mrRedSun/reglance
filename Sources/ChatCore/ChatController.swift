@@ -264,6 +264,10 @@ public final class ChatController {
                 chat.messages[index].thinking = (chat.messages[index].thinking ?? "") + chunk
             case .tool(let name, let detail):
                 chat.messages[index].toolSteps = (chat.messages[index].toolSteps ?? []) + [ToolStep(name: name, detail: detail, textOffset: chat.messages[index].text.utf8.count)]
+            case .toolResolved(let name, let detail):
+                guard let last = chat.messages[index].toolSteps?.indices.last else { break }
+                chat.messages[index].toolSteps?[last].name = name
+                chat.messages[index].toolSteps?[last].detail = detail
             case .usage(var usage):
                 usage.duration = Date().timeIntervalSince(chat.messages[index].createdAt)
                 chat.messages[index].usage = usage

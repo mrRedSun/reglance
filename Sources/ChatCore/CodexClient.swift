@@ -447,6 +447,8 @@ struct CodexStreamParser {
             return []
         case "item/started":
             return itemStarted(params["item"] as? [String: Any] ?? [:])
+        case "item/completed":
+            return itemCompleted(params["item"] as? [String: Any] ?? [:])
         case "item/agentMessage/delta":
             return turn.append(params["delta"] as? String ?? "")
         case "item/reasoning/summaryTextDelta", "item/reasoning/textDelta":
@@ -507,9 +509,24 @@ struct CodexStreamParser {
             // A later message starts a new paragraph.
             return messageCount > 1 ? turn.startParagraph() : []
         case "webSearch":
+            // Usually empty: the query comes with the completed item.
             return [.tool(name: "WebSearch", detail: item["query"] as? String ?? "")]
         default:
             return []
         }
+    }
+
+    /// A finished web search says what it did: searched for a query, or opened or searched
+    /// within a page (shown as reading it).
+    private func itemCompleted(_ item: [String: Any]) -> [ChatEvent] {
+        guard item["type"] as? String == "webSearch" else { return [] }
+        let action = item["action"] as? [String: Any] ?? [:]
+        if ["openPage", "findInPage"].contains(action["type"] as? String),
+           let url = action["url"] as? String, !url.isEmpty {
+            return [.toolResolved(name: "WebFetch", detail: url)]
+        }
+        let query = (item["query"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? action["query"] as? String
+        guard let query, !query.isEmpty else { return [] }
+        return [.toolResolved(name: "WebSearch", detail: query)]
     }
 }
