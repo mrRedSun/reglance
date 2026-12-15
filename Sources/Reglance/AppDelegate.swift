@@ -2,15 +2,18 @@ import AppKit
 import Carbon.HIToolbox
 import ChatCore
 
-final class AppDelegate: NSObject, NSApplicationDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenuItemValidation {
     private let chats = AppDelegate.makeChats()
+    private let updater = Updater.forThisApp()
     private lazy var mainWindow = MainWindowController(chats: chats)
-    private lazy var settingsWindow = SettingsWindowController(hotKey: hotKeySettings)
+    private lazy var settingsWindow = SettingsWindowController(hotKey: hotKeySettings, updater: updater)
     private var panel: FloatingPanelController!
     private var hotKey: HotKey?
     private var hotKeySettings: HotKeySettings!
     private var statusItem: NSStatusItem?
     private var showPanelItem: NSMenuItem?
+    /// "Install ReGlance 1.2.0", "Restart to Update…", in both menus; hidden when there's nothing to do.
+    private var updateItems: [NSMenuItem] = []
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.mainMenu = makeMainMenu()
@@ -25,6 +28,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             scene.run(chats: chats, panel: panel, bar: panel.composer, mainWindow: mainWindow)
         } else {
             mainWindow.show()
+            updater.start()
         }
     }
 
@@ -67,6 +71,46 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @objc private func openSettings() { settingsWindow.show() }
     @objc private func newChat() { mainWindow.newChat() }
 
+    @objc private func checkForUpdates() {
+        settingsWindow.show()
+        Task { await updater.check() }
+    }
+
+    @objc private func runUpdate() {
+        switch updater.status {
+        case .available: Task { await updater.installUpdate() }
+        case .ready: updater.restart()
+        default: break
+        }
+    }
+
+    private func makeUpdateItem() -> NSMenuItem {
+        let item = NSMenuItem(title: "", action: #selector(runUpdate), keyEquivalent: "")
+        item.target = self
+        item.isHidden = true
+        updateItems.append(item)
+        return item
+    }
+
+    /// Shows the update item while an update is available, installing or ready.
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        let title: String? = switch updater.status {
+        case .available(let version): "Install ReGlance \(version)"
+        case .installing(let version): "Installing ReGlance \(version)…"
+        case .ready(let version): "Restart to Update to \(version)"
+        default: nil
+        }
+        for item in updateItems where item.menu === menu {
+            item.title = title ?? ""
+            item.isHidden = title == nil
+        }
+    }
+
+    func validateMenuItem(_ item: NSMenuItem) -> Bool {
+        if item.action == #selector(runUpdate), case .installing = updater.status { return false }
+        return true
+    }
+
     private func makeStatusItem() -> NSStatusItem {
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         item.button?.image = StatusIcon.make()
@@ -76,6 +120,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         showPanelItem = show
         menu.addItem(withTitle: "Open Chats…", action: #selector(openMainWindow), keyEquivalent: "").target = self
         menu.addItem(withTitle: "Settings…", action: #selector(openSettings), keyEquivalent: "").target = self
+        menu.addItem(makeUpdateItem())
+        menu.delegate = self
         menu.addItem(.separator())
         menu.addItem(withTitle: "Quit ReGlance", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         item.menu = menu
@@ -86,6 +132,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let main = NSMenu()
         let appMenu = NSMenu(title: "ReGlance")
         appMenu.addItem(withTitle: "About ReGlance", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
+        if updater.canUpdate {
+            appMenu.addItem(withTitle: "Check for Updates…", action: #selector(checkForUpdates), keyEquivalent: "").target = self
+            appMenu.addItem(makeUpdateItem())
+            appMenu.delegate = self
+        }
         appMenu.addItem(.separator())
         appMenu.addItem(withTitle: "Settings…", action: #selector(openSettings), keyEquivalent: ",").target = self
         appMenu.addItem(.separator())

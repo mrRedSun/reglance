@@ -93,12 +93,13 @@ final class ProviderDoctor {
 final class SettingsWindowController {
     private let settings = LoginSettings()
     private let hotKey: HotKeySettings
+    private let updater: Updater
     private let doctor = ProviderDoctor()
     private(set) lazy var window: NSWindow = {
         let tabs = NSTabViewController()
         tabs.tabStyle = .toolbar
         tabs.addTabViewItem(Self.tab("General", symbol: "gearshape",
-                                     GeneralSettings(settings: settings, hotKey: hotKey)))
+                                     GeneralSettings(settings: settings, hotKey: hotKey, updater: updater)))
         tabs.addTabViewItem(Self.tab("Agent Mode", symbol: "folder.badge.gearshape", AgentSettings()))
         tabs.addTabViewItem(Self.tab("Providers", symbol: "cpu", ProviderSettings(doctor: doctor)))
         let window = NSWindow(contentViewController: tabs)
@@ -108,7 +109,10 @@ final class SettingsWindowController {
         return window
     }()
 
-    init(hotKey: HotKeySettings) { self.hotKey = hotKey }
+    init(hotKey: HotKeySettings, updater: Updater) {
+        self.hotKey = hotKey
+        self.updater = updater
+    }
 
     func show() {
         settings.refresh()
@@ -155,6 +159,7 @@ struct SettingsPane<Content: View>: View {
 private struct GeneralSettings: View {
     let settings: LoginSettings
     let hotKey: HotKeySettings
+    let updater: Updater
     @AppStorage(NewChatAfter.defaultsKey, store: Preferences.store) private var newChatAfter = NewChatAfter.defaultValue
     @AppStorage(SystemPrompt.preferencesKey) private var preferences = ""
     @AppStorage(PlayfulPrompts.defaultsKey, store: Preferences.store) private var playfulPrompts = false
@@ -222,10 +227,66 @@ private struct GeneralSettings: View {
             } header: {
                 Text("Personal Preferences")
             }
+            UpdateSettings(updater: updater)
         }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             settings.refresh()
         }
+    }
+}
+
+/// Whether updates install on their own, what the updater is doing, and its next step.
+private struct UpdateSettings: View {
+    @Bindable var updater: Updater
+
+    var body: some View {
+        Section {
+            if updater.canUpdate {
+                Toggle("Install updates automatically", isOn: $updater.installsAutomatically)
+                LabeledContent {
+                    switch updater.status {
+                    case .checking, .installing: ProgressView().controlSize(.small)
+                    case .available: Button("Install") { Task { await updater.installUpdate() } }
+                    case .ready: Button("Restart") { updater.restart() }
+                    default: Button("Check Now") { Task { await updater.check() } }
+                    }
+                } label: {
+                    Text(statusText)
+                        .foregroundStyle(isFailure ? .red : .secondary)
+                        .textSelection(.enabled)
+                }
+            } else {
+                Text("This copy wasn't installed with Homebrew, so it doesn't update itself.")
+                    .foregroundStyle(.secondary)
+            }
+        } header: {
+            Text("Updates")
+        } footer: {
+            if updater.canUpdate {
+                Text("ReGlance checks once a day. Homebrew builds each update on your Mac, which takes about a minute, "
+                     + "and the new version runs after a restart.")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private var current: String { updater.runningVersion.map { "ReGlance \($0)" } ?? "ReGlance" }
+
+    private var statusText: String {
+        switch updater.status {
+        case .idle: current
+        case .checking: "Checking for updates…"
+        case .upToDate: "\(current) is up to date."
+        case .available(let version): "ReGlance \(version) is available."
+        case .installing(let version): "Installing ReGlance \(version) with Homebrew…"
+        case .ready(let version): "ReGlance \(version) is installed. Restart to use it."
+        case .failed(let message): message
+        }
+    }
+
+    private var isFailure: Bool {
+        if case .failed = updater.status { true } else { false }
     }
 }
 

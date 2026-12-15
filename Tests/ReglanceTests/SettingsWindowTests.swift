@@ -48,7 +48,9 @@ struct SettingsWindowTests {
         let suite = "settings-window-test-\(UUID())"
         let defaults = try #require(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
-        let controller = SettingsWindowController(hotKey: HotKeySettings(defaults: defaults, register: { _ in true }))
+        let updater = Updater(install: nil, runningVersion: AppVersion("1.0.0"), defaults: defaults)
+        let controller = SettingsWindowController(hotKey: HotKeySettings(defaults: defaults, register: { _ in true }),
+                                                  updater: updater)
         // Not `show()`: that runs the provider checks, which start the real CLIs.
         let window = controller.window
         WindowPresentation.prepare(window)
