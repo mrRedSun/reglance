@@ -1,72 +1,41 @@
+import AppKit
 import SwiftUI
 
 /// Renders a reply's Markdown: paragraphs, headings, bullet and numbered lists, tables,
 /// and fenced code blocks, with inline styling (bold, italics, code, links) inside each block.
 /// Deliberately small; unknown syntax falls through as plain paragraph text.
-struct MarkdownText: View {
-    private let blocks: [MarkdownBlock]
-    @Environment(\.conversationTextSize) private var textSize
-    init(_ text: String) { blocks = MarkdownBlock.parse(text) }
+///
+/// The whole text is one attributed string in one read-only `NSTextView`, so a selection runs
+/// across paragraphs, lists, code and tables. (SwiftUI selects within a single `Text` only.)
+struct MarkdownText: NSViewRepresentable {
+    let text: String
+    var textSize: CGFloat
+    var lineSpacing: CGFloat
 
-    var body: some View {
-        VStack(alignment: .leading, spacing: textSize * 0.75) {
-            ForEach(blocks.indices, id: \.self) { index in
-                block(blocks[index])
-            }
-        }
-        .textSelection(.enabled)
-        .fixedSize(horizontal: false, vertical: true)
+    init(_ text: String, textSize: CGFloat, lineSpacing: CGFloat) {
+        self.text = text
+        self.textSize = textSize
+        self.lineSpacing = lineSpacing
     }
 
-    @ViewBuilder private func block(_ block: MarkdownBlock) -> some View {
-        switch block {
-        case .paragraph(let text):
-            Text(Self.inline(text))
-        case .heading(let level, let text):
-            Text(Self.inline(text)).font(.system(size: textSize + (level == 1 ? 2.5 : 1), weight: .semibold))
-        case .list(let items):
-            VStack(alignment: .leading, spacing: textSize * 0.35) {
-                ForEach(items.indices, id: \.self) { index in
-                    let item = items[index]
-                    HStack(alignment: .firstTextBaseline, spacing: 6) {
-                        Text(item.marker).foregroundStyle(.secondary).monospacedDigit()
-                        Text(Self.inline(item.text))
-                    }
-                    .padding(.leading, CGFloat(item.depth) * 16 + 4)
-                }
-            }
-        case .table(let table):
-            Grid(alignment: .leading, horizontalSpacing: 14, verticalSpacing: 6) {
-                GridRow {
-                    ForEach(table.header.indices, id: \.self) { column in
-                        Text(Self.inline(table.header[column]))
-                            .fontWeight(.semibold)
-                            .gridColumnAlignment(table.alignments[column])
-                    }
-                }
-                ForEach(table.rows.indices, id: \.self) { row in
-                    Divider().opacity(row == 0 ? 1 : 0.5)
-                    GridRow {
-                        ForEach(table.header.indices, id: \.self) { column in
-                            Text(Self.inline(column < table.rows[row].count ? table.rows[row][column] : ""))
-                        }
-                    }
-                }
-            }
-            .font(.system(size: textSize - 1))
-            .lineSpacing(2)
-            .padding(.horizontal, 12)
-            .padding(.vertical, 9)
-            .background(.primary.opacity(0.045), in: .rect(cornerRadius: 10))
-        case .code(let code):
-            Text(code)
-                .font(.system(size: textSize - 2, design: .monospaced))
-                .padding(10)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(.primary.opacity(0.07), in: .rect(cornerRadius: 10))
-        }
+    func makeNSView(context: Context) -> MarkdownTextView {
+        let view = MarkdownTextView()
+        updateNSView(view, context: context)
+        return view
     }
 
+    func updateNSView(_ view: MarkdownTextView, context: Context) {
+        view.show(MarkdownStyle(textSize: textSize, lineSpacing: lineSpacing), text)
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: MarkdownTextView, context: Context) -> CGSize? {
+        let width = max(1, proposal.width ?? 10_000)
+        let used = nsView.measure(width: width)
+        return CGSize(width: proposal.width ?? ceil(used.width), height: ceil(used.height))
+    }
+
+    /// Inline Markdown (bold, italics, code, links) as SwiftUI shows it. Links other than
+    /// web and mail are dropped, keeping their text.
     static func inline(_ text: String) -> AttributedString {
         let options = AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
         var result = (try? AttributedString(markdown: text, options: options)) ?? AttributedString(text)
@@ -79,6 +48,277 @@ struct MarkdownText: View {
     }
 }
 
+/// Sizes for one rendering: the conversation's text size and leading, or a document card's.
+struct MarkdownStyle: Equatable {
+    var textSize: CGFloat
+    var lineSpacing: CGFloat
+
+    /// Space between blocks: paragraphs, lists, tables and code.
+    var blockSpacing: CGFloat { textSize * 0.75 }
+    var itemSpacing: CGFloat { textSize * 0.35 }
+    var font: NSFont { .systemFont(ofSize: textSize) }
+
+    /// The blocks as one string. Each block's last line carries the space below it, so the
+    /// newline between blocks never adds an empty line.
+    func attributedString(_ blocks: [MarkdownBlock]) -> NSAttributedString {
+        let result = NSMutableAttributedString()
+        for (index, block) in blocks.enumerated() {
+            let part = render(block)
+            guard part.length > 0 else { continue }
+            if result.length > 0 {
+                result.append(NSAttributedString(string: "\n", attributes: result.attributes(at: result.length - 1, effectiveRange: nil)))
+            }
+            if index < blocks.count - 1 { spaceBelow(part, isBoxed: block.isBoxed) }
+            result.append(part)
+        }
+        return result
+    }
+
+    private func render(_ block: MarkdownBlock) -> NSMutableAttributedString {
+        switch block {
+        case .paragraph(let text):
+            return inline(text, font: font, paragraph: paragraphStyle())
+        case .heading(let level, let text):
+            return inline(text, font: .systemFont(ofSize: textSize + (level == 1 ? 2.5 : 1), weight: .semibold),
+                          paragraph: paragraphStyle())
+        case .list(let items):
+            return list(items)
+        case .table(let table):
+            return self.table(table)
+        case .code(let code):
+            return self.code(code)
+        }
+    }
+
+    private func paragraphStyle() -> NSMutableParagraphStyle {
+        let style = NSMutableParagraphStyle()
+        style.lineSpacing = lineSpacing
+        return style
+    }
+
+    /// Adds the space between this block and the next to its last paragraph. A boxed block
+    /// (code, table) gets it outside its background.
+    private func spaceBelow(_ part: NSMutableAttributedString, isBoxed: Bool) {
+        let string = part.string as NSString
+        let last = string.paragraphRange(for: NSRange(location: max(0, string.length - 1), length: 0))
+        guard let style = (part.attribute(.paragraphStyle, at: last.location, effectiveRange: nil) as? NSParagraphStyle)?
+            .mutableCopy() as? NSMutableParagraphStyle else { return }
+        if isBoxed, let outer = style.textBlocks.first {
+            outer.setWidth(blockSpacing, type: .absoluteValueType, for: .margin, edge: .maxY)
+        } else {
+            style.paragraphSpacing = blockSpacing
+        }
+        part.addAttribute(.paragraphStyle, value: style, range: last)
+    }
+
+    // MARK: Blocks
+
+    private func list(_ items: [MarkdownBlock.ListItem]) -> NSMutableAttributedString {
+        let markerFont = NSFont.monospacedDigitSystemFont(ofSize: textSize, weight: .regular)
+        let markerWidth = items.map { ($0.marker as NSString).size(withAttributes: [.font: markerFont]).width }.max() ?? 0
+        let result = NSMutableAttributedString()
+        for (index, item) in items.enumerated() {
+            let indent = CGFloat(item.depth) * 16 + 4
+            let style = paragraphStyle()
+            style.firstLineHeadIndent = indent
+            style.headIndent = indent + markerWidth + 6
+            style.tabStops = [NSTextTab(textAlignment: .left, location: style.headIndent)]
+            if index < items.count - 1 { style.paragraphSpacing = itemSpacing }
+
+            let line = NSMutableAttributedString(string: item.marker + "\t", attributes: [
+                .font: markerFont, .foregroundColor: NSColor.secondaryLabelColor, .paragraphStyle: style,
+            ])
+            line.append(inline(item.text, font: font, paragraph: style))
+            if index > 0 { result.append(NSAttributedString(string: "\n", attributes: [.font: font, .paragraphStyle: style])) }
+            result.append(line)
+        }
+        return result
+    }
+
+    private func code(_ code: String) -> NSMutableAttributedString {
+        let box = MarkdownBox.code()
+        let style = paragraphStyle()
+        style.textBlocks = [box]
+        return NSMutableAttributedString(string: code.isEmpty ? " " : code, attributes: [
+            .font: NSFont.monospacedSystemFont(ofSize: textSize - 2, weight: .regular),
+            .foregroundColor: NSColor.labelColor,
+            .paragraphStyle: style,
+        ])
+    }
+
+    /// A text table inside a rounded box: a line under the header and fainter ones between
+    /// rows. Each cell is a paragraph, so long cells wrap within their column.
+    private func table(_ table: MarkdownBlock.Table) -> NSMutableAttributedString {
+        let box = MarkdownBox.table()
+        let grid = NSTextTable()
+        grid.numberOfColumns = table.header.count
+        grid.collapsesBorders = true
+        grid.hidesEmptyCells = false
+        let cellFont = NSFont.systemFont(ofSize: textSize - 1)
+        let headerFont = NSFont.systemFont(ofSize: textSize - 1, weight: .semibold)
+        let rows = [table.header] + table.rows
+        let result = NSMutableAttributedString()
+        for (row, cells) in rows.enumerated() {
+            for column in table.header.indices {
+                let cell = NSTextTableBlock(table: grid, startingRow: row, rowSpan: 1, startingColumn: column, columnSpan: 1)
+                cell.setWidth(7, type: .absoluteValueType, for: .padding, edge: .minX)
+                cell.setWidth(7, type: .absoluteValueType, for: .padding, edge: .maxX)
+                cell.setWidth(4, type: .absoluteValueType, for: .padding, edge: .minY)
+                cell.setWidth(4, type: .absoluteValueType, for: .padding, edge: .maxY)
+                if row < rows.count - 1 {
+                    cell.setWidth(0.5, type: .absoluteValueType, for: .border, edge: .maxY)
+                    cell.setBorderColor(NSColor.separatorColor.withAlphaComponent(row == 0 ? 1 : 0.5), for: .maxY)
+                }
+                let style = NSMutableParagraphStyle()
+                style.lineSpacing = 2
+                style.alignment = table.alignments[column]
+                style.textBlocks = [box, cell]
+                if result.length > 0 {
+                    result.append(NSAttributedString(string: "\n", attributes: result.attributes(at: result.length - 1, effectiveRange: nil)))
+                }
+                result.append(inline(column < cells.count ? cells[column] : "", font: row == 0 ? headerFont : cellFont, paragraph: style))
+            }
+        }
+        return result
+    }
+
+    // MARK: Inline
+
+    /// `MarkdownText.inline` in AppKit attributes: bold and italic fonts, monospaced code on
+    /// a faint fill, struck-through text and web links.
+    private func inline(_ text: String, font: NSFont, paragraph: NSParagraphStyle) -> NSMutableAttributedString {
+        let parsed = MarkdownText.inline(text)
+        let result = NSMutableAttributedString()
+        for run in parsed.runs {
+            var attributes: [NSAttributedString.Key: Any] = [
+                .font: font, .foregroundColor: NSColor.labelColor, .paragraphStyle: paragraph,
+            ]
+            let intent = run.inlinePresentationIntent ?? []
+            var traits: NSFontDescriptor.SymbolicTraits = []
+            if intent.contains(.stronglyEmphasized) { traits.insert(.bold) }
+            if intent.contains(.emphasized) { traits.insert(.italic) }
+            if intent.contains(.code) {
+                attributes[.font] = NSFont.monospacedSystemFont(ofSize: font.pointSize * 0.92, weight: traits.contains(.bold) ? .semibold : .regular)
+                attributes[.backgroundColor] = NSColor.labelColor.withAlphaComponent(0.07)
+            } else if !traits.isEmpty {
+                let descriptor = font.fontDescriptor.withSymbolicTraits(font.fontDescriptor.symbolicTraits.union(traits))
+                attributes[.font] = NSFont(descriptor: descriptor, size: font.pointSize) ?? font
+            }
+            if intent.contains(.strikethrough) { attributes[.strikethroughStyle] = NSUnderlineStyle.single.rawValue }
+            if let link = run.link { attributes[.link] = link }
+            result.append(NSAttributedString(string: String(parsed[run.range].characters), attributes: attributes))
+        }
+        return result
+    }
+}
+
+private extension MarkdownBlock {
+    /// Drawn on a rounded background (`MarkdownBox`).
+    var isBoxed: Bool {
+        switch self {
+        case .code, .table: true
+        default: false
+        }
+    }
+}
+
+/// The rounded fill behind a code block. TextKit draws one per run of paragraphs that share
+/// the block, so a whole code block (or a table, `TableBox`) gets one background.
+nonisolated class MarkdownBox: NSTextBlock {
+    /// No stored properties: TextKit copies blocks, and a copy keeps only the class.
+    var fillOpacity: CGFloat { 0.07 }
+
+    convenience init(horizontal: CGFloat, vertical: CGFloat) {
+        self.init()
+        // Without a width, TextKit drops the padding from every paragraph after the first,
+        // and from all of them when the paragraph style has line spacing.
+        setValue(100, type: .percentageValueType, for: .width)
+        setWidth(horizontal, type: .absoluteValueType, for: .padding, edge: .minX)
+        setWidth(horizontal, type: .absoluteValueType, for: .padding, edge: .maxX)
+        setWidth(vertical, type: .absoluteValueType, for: .padding, edge: .minY)
+        setWidth(vertical, type: .absoluteValueType, for: .padding, edge: .maxY)
+    }
+
+    static func code() -> MarkdownBox { MarkdownBox(horizontal: 10, vertical: 10) }
+    static func table() -> MarkdownBox { TableBox(horizontal: 5, vertical: 5) }
+
+    /// The frame includes the margin below the block, which stays clear. Text views are
+    /// flipped, so that margin is the frame's last points.
+    override func drawBackground(withFrame frameRect: NSRect, in controlView: NSView?,
+                                 characterRange charRange: NSRange, layoutManager: NSLayoutManager) {
+        var rect = frameRect
+        rect.size.height -= width(for: .margin, edge: .maxY)
+        NSColor.labelColor.withAlphaComponent(fillOpacity).setFill()
+        NSBezierPath(roundedRect: rect, xRadius: 10, yRadius: 10).fill()
+    }
+}
+
+nonisolated final class TableBox: MarkdownBox {
+    override var fillOpacity: CGFloat { 0.045 }
+}
+
+/// A read-only text view sized by SwiftUI (`MarkdownText.sizeThatFits`). TextKit 1, which lays
+/// out tables and block backgrounds.
+final class MarkdownTextView: NSTextView {
+    private var shown: (style: MarkdownStyle, text: String)?
+    /// Heights by width for the shown text. SwiftUI asks several times per layout.
+    private var measured: [CGFloat: NSSize] = [:]
+
+    init() {
+        let storage = NSTextStorage()
+        let layout = NSLayoutManager()
+        storage.addLayoutManager(layout)
+        let container = NSTextContainer(size: NSSize(width: 100, height: CGFloat.greatestFiniteMagnitude))
+        container.widthTracksTextView = true
+        container.lineFragmentPadding = 0
+        layout.addTextContainer(container)
+        super.init(frame: .zero, textContainer: container)
+        isEditable = false
+        isSelectable = true
+        isRichText = true
+        drawsBackground = false
+        isVerticallyResizable = false
+        isHorizontallyResizable = false
+        textContainerInset = .zero
+        linkTextAttributes = [.foregroundColor: NSColor.controlAccentColor, .cursor: NSCursor.pointingHand]
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    func show(_ style: MarkdownStyle, _ text: String) {
+        if let shown, shown.style == style, shown.text == text { return }
+        shown = (style, text)
+        measured = [:]
+        // A reply still streaming keeps what's selected in the part already shown.
+        let selection = selectedRanges
+        textStorage?.setAttributedString(style.attributedString(MarkdownBlock.parse(text)))
+        let length = textStorage?.length ?? 0
+        let kept = selection.map(\.rangeValue).filter { NSMaxRange($0) <= length }
+        if !kept.isEmpty { selectedRanges = kept as [NSValue] }
+        invalidateIntrinsicContentSize()
+    }
+
+    /// The text's size at `width`, laid out on its own. SwiftUI probes narrow widths before it
+    /// settles; laying out the live container at those would wrap the shown text there.
+    func measure(width: CGFloat) -> NSSize {
+        if let size = measured[width] { return size }
+        guard let storage = textStorage, storage.length > 0 else { return .zero }
+        let copy = NSTextStorage(attributedString: storage)
+        let layout = NSLayoutManager()
+        let container = NSTextContainer(size: NSSize(width: width, height: CGFloat.greatestFiniteMagnitude))
+        container.lineFragmentPadding = 0
+        layout.addTextContainer(container)
+        copy.addLayoutManager(layout)
+        layout.ensureLayout(for: container)
+        let size = layout.usedRect(for: container).size
+        measured[width] = size
+        return size
+    }
+
+    /// Clicks select text instead of moving the floating panel.
+    override var mouseDownCanMoveWindow: Bool { false }
+}
+
 enum MarkdownBlock: Equatable {
     struct ListItem: Equatable {
         var marker: String
@@ -88,7 +328,7 @@ enum MarkdownBlock: Equatable {
 
     struct Table: Equatable {
         var header: [String]
-        var alignments: [HorizontalAlignment]
+        var alignments: [NSTextAlignment]
         var rows: [[String]]
     }
 
@@ -175,15 +415,15 @@ enum MarkdownBlock: Equatable {
     }
 
     /// For a `|:---|:-:|--:|` row, the column alignments; nil for any other line.
-    private static func separatorAlignments(_ line: String) -> [HorizontalAlignment]? {
+    private static func separatorAlignments(_ line: String) -> [NSTextAlignment]? {
         guard line.contains("-"), line.allSatisfy({ "|:- ".contains($0) }) else { return nil }
         let columns = cells(line)
         guard !columns.isEmpty, columns.allSatisfy({ $0.contains("-") }) else { return nil }
         return columns.map { cell in
             switch (cell.hasPrefix(":"), cell.hasSuffix(":")) {
             case (true, true): .center
-            case (false, true): .trailing
-            default: .leading
+            case (false, true): .right
+            default: .left
             }
         }
     }

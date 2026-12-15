@@ -36,9 +36,7 @@ private struct SegmentView: View, Equatable {
     var body: some View {
         switch segment {
         case .markdown(let text):
-            MarkdownText(text)
-                .font(.system(size: textSize))
-                .lineSpacing(conversationLineSpacing(textSize))
+            MarkdownText(text, textSize: textSize, lineSpacing: conversationLineSpacing(textSize))
         case .chart(let spec):
             ChartCard(spec: spec)
         case .html(let source):
@@ -296,9 +294,7 @@ private struct DocumentCard: View {
 
             if expanded {
                 Divider().opacity(0.5)
-                MarkdownText(text)
-                    .font(.system(size: 13.5))
-                    .lineSpacing(3)
+                MarkdownText(text, textSize: 13.5, lineSpacing: 3)
                     .padding(12)
             }
         }
