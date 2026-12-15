@@ -471,7 +471,7 @@ public struct CodexClient: ChatStreamingClient {
 /// In an ordinary chat anything beyond web search stops the reply; in an agent chat each
 /// command, file change and tool call shows as a step.
 struct CodexStreamParser {
-    var isAgent = false
+    let isAgent: Bool
     private(set) var turn = TurnState()
     var text: String { turn.text }
     var isFinished: Bool { turn.isFinished }
@@ -483,6 +483,10 @@ struct CodexStreamParser {
     private var usage: TokenUsage?
     /// Starts the client id of a steered message, which the turn's own message lacks.
     static let steerIDPrefix = "reglance-steer-"
+
+    /// Explicit: the private stored properties make a memberwise initializer private on
+    /// some Swift toolchains, and Homebrew builds with whichever one the person has.
+    init(isAgent: Bool = false) { self.isAgent = isAgent }
 
     mutating func consume(_ notification: [String: Any]) -> [ChatEvent] {
         guard let method = notification["method"] as? String else { return [] }
