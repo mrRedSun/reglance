@@ -9,7 +9,7 @@ public enum ChatEvent: Equatable, Sendable {
     /// A streamed chunk of extended thinking (models that think, e.g. Opus).
     case thinking(String)
     /// The model started using a tool: `WebSearch` (detail = query), `WebFetch` (detail = URL),
-    /// or in agent chats any Claude Code tool.
+    /// or in agent chats any tool the CLI runs (Codex's and OpenCode's under Claude Code's names).
     case tool(name: String, detail: String)
     /// What the last tool call turned out to be, from a backend that reports it only once
     /// the call is done: Codex sends a search's query, or that it opened a page, at the end.
@@ -144,6 +144,17 @@ public enum ChatError: LocalizedError, Equatable, Sendable {
         case .cliNotFound(let backend): backend.descriptor.notFoundMessage
         case .failed(let message): message
         }
+    }
+}
+
+/// The folder an agent chat runs in. It's the person's own folder, so it's never created or
+/// replaced: a folder that's gone is an error.
+enum AgentFolder {
+    static func require(_ folder: URL) throws -> URL {
+        guard (try? folder.checkResourceIsReachable()) == true else {
+            throw ChatError.failed("The agent folder \(folder.path) no longer exists.")
+        }
+        return folder
     }
 }
 

@@ -18,8 +18,7 @@ final class ModelLibrary {
         : ModelLibrary(cacheURL: AppPaths.root.appending(path: "Models.json"))
 
     private(set) var options: [Backend: [ModelOption]]
-    /// Backends switched off in Settings. Claude stays on: agent mode, titles and the
-    /// default model run on it.
+    /// Backends switched off in Settings. Claude stays on: the default model runs on it.
     private(set) var disabled: Set<Backend>
 
     @ObservationIgnored private let cacheURL: URL?
@@ -127,40 +126,5 @@ final class ModelLibrary {
     func usable(_ model: ChatModel) -> ChatModel {
         guard isEnabled(model.backend) else { return defaultModel(for: .claude) ?? .sonnet }
         return ModelFamily.newest(model, in: options[model.backend] ?? [])
-    }
-}
-
-/// Keeps a composer's model on the backend the next message must use: the open chat's,
-/// or Claude Code for a new agent chat. Switching a new chat to agent mode replaces a
-/// Codex or OpenCode model with Claude's default; the replaced choice is kept, shown in
-/// the agent row, and restored when agent mode is turned off.
-struct ModelLock {
-    private var saved: (model: ChatModel, effort: Effort)?
-
-    /// The model agent mode replaced, while it's replaced.
-    var switchedFrom: ChatModel? { saved?.model }
-
-    /// A model the composer chose since (an opened chat's, or the last choice) replaces it.
-    mutating func forget() { saved = nil }
-
-    mutating func apply(_ backend: Backend?, chat: Chat?, model: inout ChatModel, effort: inout Effort,
-                        library: ModelLibrary = .shared) {
-        guard let backend else {
-            if let saved {
-                model = saved.model
-                effort = saved.effort
-                self.saved = nil
-            }
-            return
-        }
-        guard model.backend != backend else { return }
-        if let chat, chat.backend == backend {
-            model = chat.model
-            effort = chat.effort
-        } else if let fallback = library.defaultModel(for: backend) {
-            if chat == nil, saved == nil { saved = (model, effort) }
-            model = fallback
-            effort = .automatic
-        }
     }
 }

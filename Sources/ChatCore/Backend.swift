@@ -27,9 +27,6 @@ public enum Backend: String, Codable, CaseIterable, Identifiable, Sendable {
 
     /// Installed, signed in, and the version, using only read-only commands.
     public func doctor() async -> DoctorReport { await descriptor.doctor() }
-
-    /// Agent chats run Claude Code only for now (GitHub issue #2).
-    public var supportsAgentMode: Bool { descriptor.supportsAgentMode }
 }
 
 /// Everything Reglance knows about one CLI backend. Each backend's enum (`ClaudeBackend`,
@@ -42,8 +39,6 @@ public protocol BackendDescriptor {
     static var workdirName: String { get }
     /// What `ChatError.cliNotFound` says: how to install the CLI and sign in.
     static var notFoundMessage: String { get }
-    /// Whether agent chats can run on it.
-    static var supportsAgentMode: Bool { get }
     /// The CLI's path, or nil when it isn't installed.
     static func executableURL() -> URL?
     /// The picker's models, or nil when the CLI couldn't be asked. Read-only requests only.
@@ -52,10 +47,6 @@ public protocol BackendDescriptor {
     static func doctor() async -> DoctorReport
     /// The client that streams this backend's turns (see `BackendRouter.live`).
     static func makeClient() -> any ChatStreamingClient
-}
-
-public extension BackendDescriptor {
-    static var supportsAgentMode: Bool { false }
 }
 
 /// Sends each turn to the CLI of the chat's own backend, including title requests, so a
@@ -75,11 +66,6 @@ public struct BackendRouter: ChatStreamingClient {
                      agentDirectory: URL?, permissions: AgentPermissions, steering: Steering) -> AsyncThrowingStream<ChatEvent, Error> {
         guard let client = clients[model.backend] else {
             return AsyncThrowingStream { $0.finish(throwing: ChatError.failed("\(model.backend.displayName) isn't available.")) }
-        }
-        if agentDirectory != nil, !model.backend.supportsAgentMode {
-            return AsyncThrowingStream {
-                $0.finish(throwing: ChatError.failed("Agent mode works with Claude Code only for now."))
-            }
         }
         return client.send(content, model: model, effort: effort, resume: sessionID,
                            agentDirectory: agentDirectory, permissions: permissions, steering: steering)

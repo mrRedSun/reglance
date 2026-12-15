@@ -339,3 +339,54 @@ private let codex = URL(filePath: "/opt/homebrew/bin/codex")
     #expect(CodexLockdown.mcpServerNames(in: config)
         == ["root_dotted", "\"single quoted\"", "inline", "\"quoted inline\"", "dotted"])
 }
+
+// MARK: Agent mode
+
+@Test func agentThreadsKeepCodexsPromptAndUseAutoReview() {
+    let model = ChatModel(backend: .codex, id: "gpt-6-astra")
+    let auto = CodexClient.threadParams(cwd: URL(filePath: "/Users/x/app"), model: model, instructions: "Widgets.", agent: .auto)
+    #expect(auto["cwd"] as? String == "/Users/x/app")
+    #expect(auto["sandbox"] as? String == "workspace-write")
+    #expect(auto["approvalPolicy"] as? String == "on-request")
+    #expect(auto["approvalsReviewer"] as? String == "auto_review")
+    // Codex's own system prompt stays; Reglance's widget instructions are added to it.
+    #expect(auto["baseInstructions"] == nil)
+    #expect(auto["developerInstructions"] as? String == "Widgets.")
+
+    let bypass = CodexClient.threadParams(cwd: URL(filePath: "/Users/x/app"), model: model, instructions: "Widgets.", agent: .bypass)
+    #expect(bypass["sandbox"] as? String == "danger-full-access")
+    #expect(bypass["approvalPolicy"] as? String == "never")
+    #expect(bypass["approvalsReviewer"] == nil)
+}
+
+@Test func agentStepsShowWhatCodexDoes() {
+    var parser = CodexStreamParser(isAgent: true)
+    let events = consume([
+        #"{"method":"mcpServer/startupStatus/updated","params":{"name":"github","status":"starting"}}"#,
+        #"{"method":"item/started","params":{"item":{"type":"commandExecution","id":"c","command":"swift test\necho done"}}}"#,
+        #"{"method":"item/started","params":{"item":{"type":"fileChange","id":"f","changes":[{"path":"/x/a.swift","kind":{"type":"update"},"diff":""}]}}}"#,
+        #"{"method":"item/started","params":{"item":{"type":"fileChange","id":"g","changes":[{"path":"/x/a","diff":""},{"path":"/x/b","diff":""}]}}}"#,
+        #"{"method":"item/started","params":{"item":{"type":"mcpToolCall","id":"m","server":"github","tool":"search_issues"}}}"#,
+        #"{"method":"item/started","params":{"item":{"type":"webSearch","id":"w","query":""}}}"#,
+    ], into: &parser)
+    #expect(parser.violation == nil, "An agent chat may use any tool and MCP server")
+    #expect(events == [
+        .tool(name: "Bash", detail: "swift test"),
+        .tool(name: "Edit", detail: "/x/a.swift"),
+        .tool(name: "Edit", detail: "2 files"),
+        .tool(name: "github search_issues", detail: ""),
+        .tool(name: "WebSearch", detail: ""),
+    ])
+}
+
+/// Reglance can't ask mid-turn: each request Codex might still send gets the refusal its
+/// method expects, and anything else an error, so the turn never waits on an answer.
+@Test func serverRequestsAreRefusedInTheirOwnShape() throws {
+    #expect(CodexServer.refusal(for: "item/commandExecution/requestApproval")?["decision"] as? String == "decline")
+    #expect(CodexServer.refusal(for: "item/fileChange/requestApproval")?["decision"] as? String == "decline")
+    #expect(CodexServer.refusal(for: "execCommandApproval")?["decision"] as? String == "denied")
+    #expect(CodexServer.refusal(for: "mcpServer/elicitation/request")?["action"] as? String == "decline")
+    #expect((CodexServer.refusal(for: "item/tool/requestUserInput")?["answers"] as? [String: Any])?.isEmpty == true)
+    #expect((CodexServer.refusal(for: "item/permissions/requestApproval")?["permissions"] as? [String: Any])?.isEmpty == true)
+    #expect(CodexServer.refusal(for: "item/tool/call") == nil)
+}

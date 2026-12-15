@@ -2,9 +2,9 @@ import AppKit
 import ChatCore
 import SwiftUI
 
-/// Agent mode: a chat that runs the normal Claude Code environment in a chosen folder.
-/// New agent chats run in Claude Code's auto mode (blue), or with permissions bypassed
-/// (red) once that's turned on in Settings. Every composer starts with agent mode off;
+/// Agent mode: a chat that runs the CLI's normal environment (Claude Code, Codex or
+/// OpenCode, whichever the chat's model is on) in a chosen folder. New agent chats run in
+/// auto mode (blue), or with permissions bypassed (red) once that's turned on in Settings. Every composer starts with agent mode off;
 /// the person turns it on with the composer's Agent button, ⌘⇧A, or "/" typed into an
 /// empty composer, which starts a new agent chat. Delete in the empty composer turns it
 /// off again before the chat starts.
@@ -42,12 +42,14 @@ enum AgentMode {
             let alert = NSAlert()
             alert.messageText = "Turn On Agent Mode?"
             alert.informativeText = """
-                In agent mode, Claude runs as Claude Code does in a folder you choose, with \
-                your settings, CLAUDE.md, skills, hooks, plugins and MCP servers.
+                In agent mode, the model runs as its CLI does (Claude Code, Codex or \
+                OpenCode) in a folder you choose, with your settings, instructions, skills, \
+                plugins and MCP servers.
 
-                It runs in auto mode: Claude Code checks each action and runs the ones it \
-                judges safe without asking. Risky actions are blocked. It's a safeguard, \
-                not a sandbox.
+                It runs in auto mode, without asking you: Claude Code checks each action and \
+                blocks risky ones; Codex works in its sandbox and auto-review decides what \
+                needs more; OpenCode follows your OpenCode permission settings and declines \
+                anything they'd ask about. It's a safeguard, not a sandbox.
 
                 Agent mode applies only to new chats started with it on. Ordinary chats stay \
                 limited to web search.
@@ -72,7 +74,7 @@ enum AgentMode {
         alert.informativeText = """
             New agent chats will skip every permission check: commands, file changes and \
             other actions on this Mac run without asking you first and without auto mode's \
-            safety check. The red styling is a warning, not a sandbox.
+            safety check, on Claude Code, Codex and OpenCode alike. The red styling is a warning, not a sandbox.
 
             Agent chats you already have keep the permissions they were started with.
             """
@@ -91,7 +93,7 @@ enum AgentMode {
         panel.canChooseFiles = false
         panel.canCreateDirectories = true
         panel.directoryURL = directory
-        panel.message = "Choose the folder Claude works in. It can run commands and change files there and elsewhere."
+        panel.message = "Choose the folder the agent works in. It can run commands and change files there and elsewhere."
         panel.prompt = "Choose"
         NSApp.activate()
         guard panel.runModal() == .OK, let url = panel.url else { return nil }
@@ -131,11 +133,13 @@ extension AgentPermissions {
         }
     }
 
-    /// What the agent banner says actions do in `folder`.
-    func explanation(in folder: String) -> String {
-        switch self {
-        case .auto: "Claude runs actions it judges safe without asking, in \(folder). Risky ones are blocked."
-        case .bypass: "Commands and file changes run without asking, in \(folder)."
+    /// What the agent banner says actions do in `folder`, on the chat's backend.
+    func explanation(on backend: Backend, in folder: String) -> String {
+        switch (self, backend) {
+        case (.auto, .claude): "Claude runs actions it judges safe without asking, in \(folder). Risky ones are blocked."
+        case (.auto, .codex): "Codex works in its sandbox in \(folder); auto-review decides anything that needs more."
+        case (.auto, .opencode): "OpenCode follows your OpenCode permissions in \(folder); anything they'd ask about is declined."
+        case (.bypass, _): "Commands and file changes run without asking, in \(folder)."
         }
     }
 }

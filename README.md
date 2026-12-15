@@ -96,7 +96,7 @@ It runs on the Claude Code login you already have, and on Codex and OpenCode if 
     </td>
     <td>
       <h3>Agent mode, when you ask for it</h3>
-      Switch it on (⌘⇧A) and Claude works in a folder you pick, with your full Claude Code setup. Agent mode runs on Claude Code; a Codex or OpenCode model comes back when you switch it off. It runs in auto mode, glowing blue, so you always know which mode you're in.
+      Switch it on (⌘⇧A) and the model works in a folder you pick, with your full Claude Code, Codex or OpenCode setup. It runs in auto mode, glowing blue, so you always know which mode you're in.
     </td>
   </tr>
 </table>
@@ -107,7 +107,7 @@ It runs on the Claude Code login you already have, and on Codex and OpenCode if 
 - Your Claude Code, Codex and OpenCode MCP servers, plugins, skills and project instructions stay out of ordinary chats. Codex still reads your global `~/.codex/AGENTS.md`, which it has no setting to skip.
 - Chats are JSON files in `~/Library/Application Support/Reglance`. ReGlance has no server and no analytics.
 - Agent mode is off for every new chat, and it asks you to confirm the first time you turn it on.
-- Agent chats run in Claude Code's auto mode, which blocks risky actions. Skipping permission checks entirely is a separate opt-in in Settings.
+- Agent chats run in auto mode, with each CLI's own safeguard: Claude Code's auto mode, Codex's sandbox with auto-review, or your OpenCode permission settings. Skipping permission checks entirely is a separate opt-in in Settings.
 
 ## Install
 
@@ -128,8 +128,12 @@ You need macOS 26 or later on Apple Silicon, [Homebrew](https://brew.sh), and Ap
 
 Homebrew builds the app on your Mac, which takes about a minute. Because it's built locally, macOS opens it without the "unidentified developer" warning. The app isn't notarized by Apple and isn't in the official Homebrew catalog.
 
+ReGlance keeps itself up to date. Once a day it checks for a new release, has Homebrew build it in the background, and offers **Restart to Update** in the menu bar menu. It never restarts on its own. You can turn off automatic installs, or check now, in Settings › General.
+
 <details>
 <summary>Update or uninstall</summary>
+
+To update by hand:
 
 ```sh
 brew update && brew upgrade reglance
@@ -172,9 +176,9 @@ Right-click a chat in the sidebar to rename, pin, archive or delete it. Pinned c
 
 The model picker has a section for each backend and separate Model and Effort choices. Models, their names and the efforts they accept come from each CLI, and only the newest of each Claude and OpenAI family is offered. Automatic uses the CLI's default effort. A chat stays on the backend it started on.
 
-The floating bar reopens on your last chat. After it has been hidden for 5 minutes it starts a new one; your draft stays, and you can change the wait or turn it off in Settings. Drag the floating bar by its title, or by the top or left edge of the collapsed bar. Drag the open panel's top edge, sides or top corners to resize it; it keeps that size until you resize it again. Images are scaled down to 1568px on the long edge. PDFs and other files can be up to 10 MB, and text files up to 1 MB.
+The floating bar reopens on your last chat. After it has been hidden for 5 minutes it starts a new one; your draft stays, and you can change the wait or turn it off in Settings. Drag the floating bar by any empty part of its glass to put it anywhere on screen, up to the menu bar. Drag the open panel's top edge, sides or top corners to resize it; it keeps that size until you resize it again. Select any part of a reply, across paragraphs, lists, code and tables, and copy it with ⌘C. Images are scaled down to 1568px on the long edge. PDFs and other files can be up to 10 MB, and text files up to 1 MB.
 
-ReGlance is a regular Mac app with a Dock icon, a chats window and a menu bar icon. Closing the chats window keeps the bar available; ⌘Q quits. Settings has three tabs. General: Open at login, the ⌥Space shortcut, when the bar starts a new chat, and personal preferences. Agent Mode: permissions. Providers: whether Claude Code, Codex and OpenCode are installed and signed in (with the full `claude doctor` report), a switch to turn Codex or OpenCode off, and which OpenCode models the picker shows.
+ReGlance is a regular Mac app with a Dock icon, a chats window and a menu bar icon. Closing the chats window keeps the bar available; ⌘Q quits. Settings has three tabs. General: Open at login, the ⌥Space shortcut, when the bar starts a new chat, personal preferences, and updates. Agent Mode: permissions. Providers: whether Claude Code, Codex and OpenCode are installed and signed in (with the full `claude doctor` report), a switch to turn Codex or OpenCode off, and which OpenCode models the picker shows.
 
 Under Personal Preferences, tell Claude about yourself and how you like answers: your language, expertise or tone. ReGlance adds them to the system prompt of every chat, agent chats included, starting with your next message.
 
@@ -192,11 +196,21 @@ Hold ⌥ to see stats under each reply: tokens in and out, how much of the conte
 <details>
 <summary>Agent mode in full</summary>
 
-In agent mode, Claude runs as Claude Code normally does in a folder you choose: the default system prompt, your settings, CLAUDE.md, skills, hooks, plugins, MCP servers and local tools. Agent chats run in **auto mode** (`--permission-mode auto`): Claude Code checks each action, runs the ones it judges safe without asking, and blocks risky ones. They glow blue and carry an "Agent mode · Auto" label.
+In agent mode, the chat's model runs as its CLI normally does in a folder you choose, on whichever backend you picked:
 
-If you want every action to run without a check, turn on **Bypass permissions** in Settings (`--permission-mode bypassPermissions`). New agent chats then glow red with an "Agent mode · Permissions bypassed" label. The red styling is a warning, not a sandbox.
+- **Claude Code**: its default system prompt, your settings, CLAUDE.md, skills, hooks, plugins, MCP servers and local tools.
+- **Codex**: your `~/.codex` config, MCP servers, skills and the folder's AGENTS.md, with Codex's own system prompt.
+- **OpenCode**: your OpenCode config, agents, MCP servers, plugins and the folder's AGENTS.md, with your default agent.
 
-A chat keeps the mode and permissions it was created with. Follow-ups in an agent chat stay in its folder, and an ordinary chat never gets agent permissions. Switching the toggle while a chat is open starts a new chat. The sidebar badge shows which agent chats are which. The stop button ends the `claude` process and the commands it started.
+ReGlance adds only its widget instructions. Agent chats run in **auto mode**, glow blue and carry an "Agent mode · Auto" label. What auto mode means depends on the CLI:
+
+- Claude Code (`--permission-mode auto`) checks each action, runs the ones it judges safe without asking, and blocks risky ones.
+- Codex works in its workspace sandbox; anything that needs more, such as the network or other folders, goes to Codex's auto-review, which approves or denies it.
+- OpenCode follows your OpenCode permission settings. ReGlance can't ask you mid-turn, so anything they would ask about is declined, and so are the agent's questions.
+
+If you want every action to run without a check, turn on **Bypass permissions** in Settings (Claude Code's `bypassPermissions`, Codex's full access without approvals, an allow-everything rule in OpenCode). New agent chats then glow red with an "Agent mode · Permissions bypassed" label. The red styling is a warning, not a sandbox.
+
+A chat keeps the mode, permissions and backend it was created with. Follow-ups in an agent chat stay in its folder, and an ordinary chat never gets agent permissions. Switching the toggle while a chat is open starts a new chat. The sidebar badge shows which agent chats are which. The stop button ends the turn and the commands it started.
 
 ReGlance doesn't request Accessibility or Screen Recording access itself. macOS asks only if a tool you configured needs it.
 

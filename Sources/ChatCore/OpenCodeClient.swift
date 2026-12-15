@@ -40,19 +40,34 @@ struct ParentGuard {
     }
 }
 
-/// Reglance's own `opencode serve` (OpenCode 2's v2 API), shared by every OpenCode chat.
+/// Reglance's own `opencode serve` (OpenCode 2's v2 API). There are two, each shared by
+/// the chats of its kind.
 ///
-/// It listens on 127.0.0.1 only, on a free port, behind a random per-launch password,
-/// because the API can run shell commands. It reads a private config folder
-/// (`XDG_CONFIG_HOME`), so the person's MCP servers, plugins and instructions stay out,
-/// while their sign-ins (in OpenCode's data folder) still work. The config defines one
-/// agent, `reglance`, whose system prompt is Reglance's and whose permissions deny
-/// everything except web fetch and search.
+/// Both listen on 127.0.0.1 only, on a free port, behind a random per-launch password,
+/// because the API can run shell commands.
 ///
-/// The system prompt holds the date and the person's preferences, so the server restarts
-/// (about a second) when it changes, but never while a reply is streaming.
+/// The chat server (`shared`) reads a private config folder (`XDG_CONFIG_HOME`), so the
+/// person's MCP servers, plugins and instructions stay out, while their sign-ins (in
+/// OpenCode's data folder) still work. The config defines one agent, `reglance`, whose
+/// system prompt is Reglance's and whose permissions deny everything except web fetch and
+/// search.
+///
+/// The agent server (`agent`) runs the person's own OpenCode: their config, agents, MCP
+/// servers, plugins, and each folder's AGENTS.md. Reglance adds one layer of config, an
+/// instructions file with the widget instructions. Nothing can be asked of the person
+/// mid-turn, so it declines every permission request and cancels every question form
+/// (`declineQuestions`), like Claude Code's `--permission-prompts none`.
+///
+/// The prompt holds the date and the person's preferences, so a server restarts (about a
+/// second) when it changes, but never while a reply is streaming.
 public actor OpenCodeServer {
-    public static let shared = OpenCodeServer()
+    public enum Kind: Sendable { case chat, agent }
+
+    public static let shared = OpenCodeServer(kind: .chat)
+    public static let agent = OpenCodeServer(kind: .agent)
+
+    let kind: Kind
+    init(kind: Kind) { self.kind = kind }
 
     /// Everything but fetching and searching the web is denied. Later rules win.
     static let permissionRules: [[String: String]] = [
@@ -80,6 +95,27 @@ public actor OpenCodeServer {
         ]
     }
 
+    /// The agent server's extra config: the person's own config stays, and this adds a layer
+    /// on top (OpenCode merges `OPENCODE_CONFIG_CONTENT` over it).
+    static func agentConfig(instructionsFile: URL) -> [String: Any] {
+        ["instructions": [instructionsFile.path]]
+    }
+
+    /// Where the agent server's instructions live: written before each start.
+    static var agentInstructionsURL: URL {
+        AppPaths.workdir(for: .opencode).appending(path: "AgentInstructions.md")
+    }
+
+    static func agentEnvironment(inherited: [String: String], executable: URL, instructionsFile: URL,
+                                 password: String) -> [String: String] {
+        var environment = Subprocess.environment(inherited: inherited, executable: executable)
+        let config = try! JSONSerialization.data(withJSONObject: agentConfig(instructionsFile: instructionsFile))
+        environment["OPENCODE_CONFIG_CONTENT"] = String(decoding: config, as: UTF8.self)
+        environment["OPENCODE_SERVER_PASSWORD"] = password
+        environment["OPENCODE_DISABLE_AUTOUPDATE"] = "1"
+        return environment
+    }
+
     static func environment(inherited: [String: String], executable: URL, configHome: URL,
                             systemPrompt: String, password: String) -> [String: String] {
         var environment = Subprocess.environment(inherited: inherited, executable: executable)
@@ -101,6 +137,8 @@ public actor OpenCodeServer {
     private var systemPrompt: String?
     private var activeTurns = 0
     private var starting: Task<Connection, Error>?
+    /// The agent server's listener that declines permission requests and questions.
+    private var questions: Task<Void, Never>?
 
     /// A running server, started or restarted as needed. `systemPrompt` nil (listing
     /// models) accepts whatever prompt a running server has.
@@ -110,7 +148,8 @@ public actor OpenCodeServer {
            systemPrompt == nil || systemPrompt == self.systemPrompt || activeTurns > 0 {
             return connection
         }
-        let prompt = systemPrompt ?? OpenCodeClient.systemPrompt()
+        let prompt = systemPrompt ?? (kind == .chat ? OpenCodeClient.systemPrompt()
+                                                    : SystemPrompt.agentAppendix(preferences: OpenCodeClient.storedPreferences))
         let task = Task { try await start(executable: executable, systemPrompt: prompt) }
         starting = task
         defer { starting = nil }
@@ -133,11 +172,21 @@ public actor OpenCodeServer {
         try FileManager.default.createDirectory(at: configHome, withIntermediateDirectories: true)
         let password = (0..<2).map { _ in UUID().uuidString }.joined().replacingOccurrences(of: "-", with: "")
 
+        let environment: [String: String]
+        switch kind {
+        case .chat:
+            environment = Self.environment(inherited: ProcessInfo.processInfo.environment, executable: executable,
+                                           configHome: configHome, systemPrompt: systemPrompt, password: password)
+        case .agent:
+            try systemPrompt.write(to: Self.agentInstructionsURL, atomically: true, encoding: .utf8)
+            environment = Self.agentEnvironment(inherited: ProcessInfo.processInfo.environment, executable: executable,
+                                                instructionsFile: Self.agentInstructionsURL, password: password)
+        }
+
         let output = Pipe()
         let server = try ParentGuard.launch(executable, arguments: ["serve", "--hostname", "127.0.0.1", "--port", "0"]) { process in
             process.currentDirectoryURL = workdir
-            process.environment = Self.environment(inherited: ProcessInfo.processInfo.environment, executable: executable,
-                                                   configHome: configHome, systemPrompt: systemPrompt, password: password)
+            process.environment = environment
             process.standardOutput = output
             process.standardError = output
         }
@@ -169,10 +218,12 @@ public actor OpenCodeServer {
             throw ChatError.failed("OpenCode's server didn't start. Check it in Settings.")
         }
         let connection = Connection(baseURL: url, password: password)
-        // Agents load just after the server starts listening.
+        // Agents load just after the server starts listening. The chat server must have
+        // Reglance's; the agent server the person's own.
         for _ in 0..<60 {
             if let agents = try? await connection.send("GET", "/api/agent")["data"] as? [[String: Any]],
-               agents.contains(where: { $0["id"] as? String == Self.agentID }) {
+               kind == .chat ? agents.contains(where: { $0["id"] as? String == Self.agentID }) : !agents.isEmpty {
+                if kind == .agent { questions = try await Self.declineQuestions(on: connection) }
                 self.connection = connection
                 self.systemPrompt = systemPrompt
                 return connection
@@ -180,7 +231,45 @@ public actor OpenCodeServer {
             try await Task.sleep(for: .milliseconds(250))
         }
         stop()
-        throw ChatError.failed("OpenCode's server started without Reglance's chat agent. Is OpenCode 2 installed?")
+        throw ChatError.failed(kind == .chat
+            ? "OpenCode's server started without Reglance's chat agent. Is OpenCode 2 installed?"
+            : "OpenCode's server started without any agents. Check your OpenCode config.")
+    }
+
+    /// What the agent says when Reglance turns down a permission request or question.
+    static let declinedMessage = "ReGlance can't ask the user while you work, so this was declined. Continue without it, or say what you need in your reply."
+
+    /// Declines every permission request and cancels every question form on the agent server,
+    /// subagents' included, for as long as it runs. Subscribed before the server is used.
+    private static func declineQuestions(on connection: Connection) async throws -> Task<Void, Never> {
+        let events = try await connection.events()
+        return Task {
+            do {
+                for try await event in events {
+                    guard let request = declineRequest(for: event.value) else { continue }
+                    _ = try? await connection.send(request.method, request.path, body: request.body)
+                }
+            } catch {}
+        }
+    }
+
+    /// The API call that turns down an event's request: a permission is rejected, a form
+    /// cancelled. Nil for any other event.
+    static func declineRequest(for event: [String: Any]) -> (method: String, path: String, body: [String: Any]?)? {
+        let data = event["data"] as? [String: Any] ?? [:]
+        switch event["type"] as? String {
+        case "permission.asked":
+            guard let session = data["sessionID"] as? String, let id = data["id"] as? String else { return nil }
+            return ("POST", "/api/session/\(session)/permission/\(id)/reply", ["decision": "reject", "message": declinedMessage])
+        case "form.created":
+            let form = data["form"] as? [String: Any] ?? [:]
+            guard let session = form["sessionID"] as? String, let id = form["id"] as? String else { return nil }
+            var components = URLComponents()
+            components.queryItems = [URLQueryItem(name: "message", value: declinedMessage)]
+            return ("DELETE", "/api/session/\(session)/form/\(id)" + (components.percentEncodedQuery.map { "?" + $0 } ?? ""), nil)
+        default:
+            return nil
+        }
     }
 
     /// The URL from OpenCode's "server listening on http://127.0.0.1:61061" line.
@@ -190,6 +279,8 @@ public actor OpenCodeServer {
     }
 
     private func stop() {
+        questions?.cancel()
+        questions = nil
         server?.release()
         server = nil
         connection = nil
@@ -209,7 +300,8 @@ public actor OpenCodeServer {
         }()
 
         func request(_ method: String, _ path: String, body: [String: Any]? = nil) -> URLRequest {
-            var request = URLRequest(url: baseURL.appending(path: path))
+            // A path may carry a query (`?message=…`), which `appending(path:)` would escape.
+            var request = URLRequest(url: URL(string: path, relativeTo: baseURL)?.absoluteURL ?? baseURL.appending(path: path))
             request.httpMethod = method
             request.setValue("Basic " + Data("opencode:\(password)".utf8).base64EncodedString(), forHTTPHeaderField: "Authorization")
             if let body {
@@ -260,20 +352,31 @@ public actor OpenCodeServer {
 }
 
 /// OpenCode as a streaming chat, through `OpenCodeServer`: every reply is its own
-/// session (new, or forked from the previous reply's), prompted with the restricted
-/// `reglance` agent. Agent mode is refused by `BackendRouter`.
+/// session (new, or forked from the previous reply's). An ordinary chat is prompted with the
+/// restricted `reglance` agent on the chat server; an agent chat runs the person's default
+/// agent on the agent server, in the chosen folder.
 public struct OpenCodeClient: ChatStreamingClient {
     public let preferences: @Sendable () -> String
 
-    public init(preferences: @escaping @Sendable () -> String = {
-        UserDefaults.standard.string(forKey: SystemPrompt.preferencesKey) ?? ""
-    }) {
+    public init(preferences: @escaping @Sendable () -> String = { OpenCodeClient.storedPreferences }) {
         self.preferences = preferences
     }
 
+    public static var storedPreferences: String { UserDefaults.standard.string(forKey: SystemPrompt.preferencesKey) ?? "" }
+
     /// The models behind OpenCode vary, so the assistant doesn't claim a name.
-    static func systemPrompt(preferences: String = UserDefaults.standard.string(forKey: SystemPrompt.preferencesKey) ?? "") -> String {
+    static func systemPrompt(preferences: String = storedPreferences) -> String {
         SystemPrompt.make(preferences: preferences, assistant: "an AI assistant")
+    }
+
+    /// An agent session's rules, on top of the agent's own (the person's OpenCode config).
+    /// Auto mode adds none: what their config allows runs, and anything it would ask about
+    /// is declined (`OpenCodeServer.declineQuestions`). Bypassing allows everything.
+    static func agentRules(_ permissions: AgentPermissions) -> [[String: String]] {
+        switch permissions {
+        case .auto: []
+        case .bypass: [["action": "*", "resource": "*", "effect": "allow"]]
+        }
     }
 
     /// `provider/model` and effort as the API's model reference.
@@ -289,22 +392,35 @@ public struct OpenCodeClient: ChatStreamingClient {
                      agentDirectory: URL? = nil, permissions: AgentPermissions = .auto,
                      steering: Steering = Steering()) -> AsyncThrowingStream<ChatEvent, Error> {
         .turn { continuation in
-            try await run(content: content, model: model, effort: effort, resume: sessionID, steering: steering,
-                          continuation: continuation)
+            try await run(content: content, model: model, effort: effort, resume: sessionID,
+                          agent: agentDirectory.map { ($0, permissions) }, steering: steering, continuation: continuation)
         }
     }
 
+    /// A new session's settings: Reglance's restricted agent, or for an agent chat the
+    /// person's default agent in the folder, with the rules for its permissions.
+    static func sessionBody(modelRef: [String: Any], agent: (folder: URL, permissions: AgentPermissions)?) -> [String: Any] {
+        guard let agent else {
+            return ["agent": OpenCodeServer.agentID, "model": modelRef, "permissions": OpenCodeServer.permissionRules]
+        }
+        return ["location": ["directory": agent.folder.path], "model": modelRef, "permissions": agentRules(agent.permissions)]
+    }
+
     private func run(content: [ContentBlock], model: ChatModel, effort: Effort, resume sessionID: String?,
-                     steering: Steering, continuation: AsyncThrowingStream<ChatEvent, Error>.Continuation) async throws {
+                     agent: (folder: URL, permissions: AgentPermissions)?, steering: Steering,
+                     continuation: AsyncThrowingStream<ChatEvent, Error>.Continuation) async throws {
         defer { steering.end() }
         guard let executable = OpenCodeBackend.executableURL() else { throw ChatError.cliNotFound(.opencode) }
+        if let agent { _ = try AgentFolder.require(agent.folder) }
         let modelRef = try Self.modelRef(model, effort: effort)
         let files = TemporaryFiles()
         defer { files.removeAll() }
         let firstFiles = try files.write(content)
 
-        let server = OpenCodeServer.shared
-        let connection = try await server.beginTurn(executable: executable, systemPrompt: Self.systemPrompt(preferences: preferences()))
+        let server = agent == nil ? OpenCodeServer.shared : OpenCodeServer.agent
+        let prompt = agent == nil ? Self.systemPrompt(preferences: preferences())
+                                  : SystemPrompt.agentAppendix(preferences: preferences())
+        let connection = try await server.beginTurn(executable: executable, systemPrompt: prompt)
         defer { Task { await server.endTurn() } }
 
         // Each reply gets its own session, so earlier ids stay resumable for regenerate.
@@ -312,16 +428,18 @@ public struct OpenCodeClient: ChatStreamingClient {
         if let sessionID {
             session = try await connection.send("POST", "/api/session/\(sessionID)/fork", body: [:])
         } else {
-            session = try await connection.send("POST", "/api/session", body: [
-                "agent": OpenCodeServer.agentID, "model": modelRef, "permissions": OpenCodeServer.permissionRules,
-            ])
+            session = try await connection.send("POST", "/api/session", body: Self.sessionBody(modelRef: modelRef, agent: agent))
         }
         guard let id = (session["data"] as? [String: Any])?["id"] as? String else {
             throw ChatError.failed("OpenCode didn't start a conversation.")
         }
-        // A follow-up may pick another model or effort than the forked session had.
         if sessionID != nil {
+            // A follow-up may pick another model or effort than the forked session had.
             try await connection.send("POST", "/api/session/\(id)/model", body: ["model": modelRef])
+            // A fork's own rules aren't documented to carry over, so an agent chat sets them again.
+            if let agent {
+                try await connection.send("PATCH", "/api/session/\(id)", body: ["permissions": Self.agentRules(agent.permissions)])
+            }
         }
         continuation.yield(.session(id: id))
 
@@ -333,7 +451,7 @@ public struct OpenCodeClient: ChatStreamingClient {
             return (try? await connection.send("POST", "/api/session/\(id)/prompt", body: Self.promptBody(content, files: written))) != nil
         }
 
-        var parser = OpenCodeStreamParser(sessionID: id)
+        var parser = OpenCodeStreamParser(sessionID: id, isAgent: agent != nil)
         parser.contextWindow = await Self.contextWindow(of: model, connection: connection)
         do {
             try await withTaskCancellationHandler {
@@ -462,9 +580,12 @@ public struct OpenCodeClient: ChatStreamingClient {
     }
 }
 
-/// Turns v2 `/api/event` events for one session into `ChatEvent`s.
+/// Turns v2 `/api/event` events for one session into `ChatEvent`s. In an ordinary chat
+/// anything but a web fetch or search stops the reply; in an agent chat every tool shows as
+/// a step.
 struct OpenCodeStreamParser {
     let sessionID: String
+    var isAgent = false
     private(set) var turn = TurnState()
     var text: String { turn.text }
     var isFinished: Bool { turn.isFinished }
@@ -484,7 +605,28 @@ struct OpenCodeStreamParser {
 
     static let allowedTools: [String: String] = ["webfetch": "WebFetch", "websearch": "WebSearch"]
 
-    init(sessionID: String) { self.sessionID = sessionID }
+    init(sessionID: String, isAgent: Bool = false) {
+        self.sessionID = sessionID
+        self.isAgent = isAgent
+    }
+
+    /// OpenCode's tools under Claude Code's names, so agent steps read the same everywhere.
+    static let agentToolNames: [String: String] = [
+        "bash": "Bash", "edit": "Edit", "write": "Write", "read": "Read", "glob": "Glob", "grep": "Grep",
+        "list": "LS", "patch": "Edit", "apply_patch": "Edit", "multiedit": "MultiEdit", "task": "Agent",
+        "todowrite": "TodoWrite", "todoread": "TodoRead", "skill": "Skill",
+    ]
+
+    /// The step for a tool: its display name and what it acted on.
+    func step(name: String, input: [String: Any]) -> ChatEvent? {
+        if let display = Self.allowedTools[name] {
+            return .tool(name: display, detail: input["url"] as? String ?? input["query"] as? String ?? "")
+        }
+        guard isAgent else { return nil }
+        let detail = ["command", "filePath", "path", "pattern", "description"].lazy
+            .compactMap { (input[$0] as? String)?.split(whereSeparator: \.isNewline).first.map(String.init) }.first ?? ""
+        return .tool(name: Self.agentToolNames[name] ?? name, detail: detail)
+    }
 
     /// Why an interrupted reply ended. Only a stop the person asked for reads "Stopped";
     /// OpenCode's own reasons (`shutdown`, `superseded`, `inactivity`) say what happened.
@@ -533,18 +675,17 @@ struct OpenCodeStreamParser {
         case "session.tool.input.started":
             let name = data["name"] as? String ?? ""
             if let id = data["id"] as? String { toolNames[id] = name }
-            if Self.allowedTools[name] == nil {
+            if !isAgent, Self.allowedTools[name] == nil {
                 turn.violation = "OpenCode tried to use a tool (\(name.isEmpty ? "unknown" : name)) that Reglance chats don't allow, so the reply was stopped."
             }
             return []
         case "session.tool.called":
             let name = (data["id"] as? String).flatMap { toolNames[$0] } ?? data["name"] as? String ?? ""
-            guard let display = Self.allowedTools[name] else {
+            guard let step = step(name: name, input: data["input"] as? [String: Any] ?? [:]) else {
                 turn.violation = "OpenCode tried to use a tool (\(name.isEmpty ? "unknown" : name)) that Reglance chats don't allow, so the reply was stopped."
                 return []
             }
-            let input = data["input"] as? [String: Any] ?? [:]
-            return [.tool(name: display, detail: input["url"] as? String ?? input["query"] as? String ?? "")]
+            return [step]
         case "session.execution.succeeded":
             turn.isFinished = true
             return [.finished(sessionID: sessionID)]
@@ -558,7 +699,8 @@ struct OpenCodeStreamParser {
             turn.errorMessage = Self.interruption(reason: data["reason"] as? String)
             return []
         default:
-            if type.contains("permission") {
+            // An agent chat's requests are declined by its server (`declineQuestions`).
+            if !isAgent, type.contains("permission") {
                 turn.violation = "OpenCode asked for a permission Reglance chats don't grant, so the reply was stopped."
             }
             return []

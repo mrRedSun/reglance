@@ -16,7 +16,7 @@ The words this project uses for its own concepts. Use them in code, issues and d
 
 **Session.** The backend's own record of a conversation, kept by the CLI, not by ReGlance. A chat stores the latest session id; each reply stores the session right after it. Each turn *forks* the previous reply's session rather than resuming it in place, so earlier ids stay unchanged and regenerate can go back one reply.
 
-**Agent mode.** A chat that runs Claude Code with the person's full environment in a chosen folder, approved by auto mode or with permissions bypassed. Fixed when the chat starts and Claude Code only. Turned on with the Agent button, ⌘⇧A, or "/" typed into the empty composer of a new chat (the slash isn't kept); Delete in the empty composer turns it off before the chat starts. *Not to be confused with* an ordinary chat, which is locked to web search.
+**Agent mode.** A chat that runs its backend's CLI with the person's full environment in a chosen folder, approved by auto mode (each CLI's own safeguard: Claude Code's auto mode, Codex's sandbox with auto-review, OpenCode's permission settings with any question declined) or with permissions bypassed. Fixed when the chat starts; works on every backend. Turned on with the Agent button, ⌘⇧A, or "/" typed into the empty composer of a new chat (the slash isn't kept); Delete in the empty composer turns it off before the chat starts. *Not to be confused with* an ordinary chat, which is locked to web search.
 
 **Lockdown.** What keeps an ordinary chat to web search: ReGlance's system prompt, no skills, MCP, plugins or shell, and a check that ends the turn if any other tool appears (`CodexLockdown`, `CodexClient.allowedItemTypes`, `OpenCodeStreamParser.allowedTools`).
 
@@ -24,18 +24,20 @@ The words this project uses for its own concepts. Use them in code, issues and d
 
 **Composer.** The text field with the agent toggle, model pill and send button (`PromptBarView`). There is one composer view, used by both windows. Each window has its own composer session (`ComposerSession`): the draft, attachments, model, effort and agent folder, and the actions both windows share.
 
-**Floating bar.** The non-activating panel opened with ⌥Space (`FloatingPanel`). It grows upward into a reply panel once a chat starts. Dragging the reply panel's top edge, sides or top corners resizes it; the bar shares the width, and the size is kept until the next resize (`FloatingPanelSize`).
+**Floating bar.** The non-activating panel opened with ⌥Space (`FloatingPanel`). It grows upward into a reply panel once a chat starts. Dragging its empty glass moves it anywhere on screen; the glass stops at the menu bar and the bottom of the screen. Dragging the reply panel's top edge, sides or top corners resizes it; the bar shares the width, and the size is kept until the next resize (`FloatingPanelSize`).
 
 **Chats window.** The main window: a sidebar of chats and archive, and the open conversation with its own composer (`MainWindow`).
 
 **Picker.** The card that grows out of the model pill, listing each backend's models and efforts (`ModelPickerView`). Names and efforts come from each CLI's model list, cached in `Models.json`.
 
-**Model lock.** Keeps the composer's model on the backend the next message must use: the open chat's, or Claude Code for a new agent chat. A replaced model returns when agent mode is turned off (`ModelLock`).
+**Model lock.** Keeps the composer's model on the open chat's backend, so a chat never moves to another provider (`ComposerSession.applyModelLock`).
 
 **Widget.** A fenced block in a reply that renders as a card: ```` ```chart ````, ```` ```html ```` or ```` ```document ```` (`ReplyContent`, `ReplyBody`, `HTMLWidget`).
 
 **Demo mode / demo scene.** Demo mode swaps real chats and CLIs for made-up content (`DemoMode`, `DemoContent`). A demo scene is one scripted shot of it that `scripts/capture-readme.sh` records for `docs/images/` (`DemoScene`).
 
 **Dictation.** Speech typed into the composer as you talk, on-device with Apple's dictation model (`Dictation`, `SpeechRecognizer`). The mic button or ⌘⇧D starts and stops it, and the composer glows orange like the menu bar mic indicator while it listens; holding Return starts it too (hold to talk): the mic comes on after 200 ms, so a tap still just sends, and letting go after 2 s sends the speech, while letting go sooner throws it away. *Not to be confused with* sending audio: the models only ever get text.
+
+**Update.** A newer release a Homebrew install finds in the formula on GitHub and installs with `brew upgrade`, then runs after Restart to Update (`Updater`). Only Homebrew installs update; ReGlance never restarts on its own.
 
 **Nerd stats.** The token, cache, speed, cost and context figures shown under replies while ⌥ is held on its own (`TokenUsage`, `NerdStatsView`, `OptionKey`).

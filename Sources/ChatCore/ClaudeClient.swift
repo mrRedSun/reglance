@@ -174,11 +174,7 @@ public struct ClaudeClient: ChatStreamingClient {
         guard let executable = ClaudeLocator.executableURL() else { throw ChatError.cliNotFound(.claude) }
         let directory: URL
         if let agentDirectory {
-            // Never create or substitute the person's folder; a missing one is an error.
-            guard (try? agentDirectory.checkResourceIsReachable()) == true else {
-                throw ChatError.failed("The agent folder \(agentDirectory.path) no longer exists.")
-            }
-            directory = agentDirectory
+            directory = try AgentFolder.require(agentDirectory)
         } else {
             try FileManager.default.createDirectory(at: workingDirectory, withIntermediateDirectories: true)
             directory = workingDirectory

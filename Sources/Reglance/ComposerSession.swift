@@ -29,8 +29,6 @@ final class ComposerSession {
     /// Bump to move keyboard focus into the text field.
     var focusToken = 0
     var pickerIsPresented = false
-    /// Keeps the model on the backend the next message must use.
-    private(set) var modelLock = ModelLock()
     /// Speech into `text`, from the mic button or ⌘⇧D.
     let dictation: Dictation
 
@@ -62,9 +60,9 @@ final class ComposerSession {
     /// The agent folder the composer shows: an open chat's own, or the one set up for the next chat.
     var shownAgentDirectory: URL? { chat.map(\.agentDirectory) ?? agentDirectory }
 
-    /// The backend the next message must use: the open chat's, or Claude Code for a new
-    /// agent chat (agent mode runs on Claude Code only). Nil leaves every backend open.
-    var lockedBackend: Backend? { chat?.backend ?? (agentDirectory != nil ? .claude : nil) }
+    /// The backend the next message must use: the open chat's. Nil leaves every backend
+    /// open, for agent chats too.
+    var lockedBackend: Backend? { chat?.backend }
 
     /// Sends the draft to the open chat, or starts one. While the chat replies, the draft
     /// steers the reply (`ChatController.send`). Callers choose the animation.
@@ -109,18 +107,14 @@ final class ComposerSession {
         agentDirectory = nil
         discardDraft()
         if let chat {
-            modelLock.forget()
             withoutRecording { model = chat.model; effort = chat.effort }
         } else {
             adoptLastChoice()
         }
     }
 
-    /// Picks up a choice made in the other window since this composer was last used. It
-    /// replaces any model agent mode set aside earlier, and stays on Claude Code for a new
-    /// agent chat.
+    /// Picks up a choice made in the other window since this composer was last used.
     func adoptLastChoice() {
-        modelLock.forget()
         let chosenEffort = lastChoice.effort
         model = ModelLibrary.shared.usable(lastChoice.model)
         effort = chosenEffort
@@ -224,14 +218,15 @@ final class ComposerSession {
         withAnimation(ComposerMotion.picker()) { pickerIsPresented = isPresented }
     }
 
-    /// Moves the model onto `lockedBackend`, or back to the choice agent mode replaced.
-    /// Neither is the person's choice, so the last choice stays as it was.
+    /// Keeps the model on the open chat's backend: a chat never moves to another provider.
+    /// A new chat gets a usable model when its backend was switched off in Settings, which
+    /// only changes new chats. Neither is the person's choice, so the last choice stays.
     func applyModelLock() {
         var newModel = model, newEffort = effort
-        modelLock.apply(lockedBackend, chat: chat, model: &newModel, effort: &newEffort)
-        // Settings only changes new chats. An open chat stays on its own backend.
-        if lockedBackend == nil, !ModelLibrary.shared.isEnabled(newModel.backend) {
-            newModel = ModelLibrary.shared.usable(newModel)
+        if let chat {
+            if model.backend != chat.backend { (newModel, newEffort) = (chat.model, chat.effort) }
+        } else if !ModelLibrary.shared.isEnabled(model.backend) {
+            newModel = ModelLibrary.shared.usable(model)
         }
         withoutRecording {
             if newModel != model { model = newModel }

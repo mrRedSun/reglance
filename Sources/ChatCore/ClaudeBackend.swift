@@ -98,7 +98,6 @@ extension ClaudeBackend: BackendDescriptor {
     public static let workdirName = "ClaudeWorkdir"
     public static let notFoundMessage =
         "Couldn't find the claude CLI. Install Claude Code and run `claude` once in a terminal to log in."
-    public static var supportsAgentMode: Bool { true }
 
     public static func executableURL() -> URL? { ClaudeLocator.executableURL() }
 

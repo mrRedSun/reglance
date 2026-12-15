@@ -242,3 +242,73 @@ private func waitUntil(_ condition: () -> Bool) async throws -> Bool {
     // So `isRunning` tells whether the server is still up.
     #expect(try await waitUntil { !guarded.process.isRunning })
 }
+
+// MARK: Agent mode
+
+/// The agent server runs the person's own OpenCode, adding only the widget instructions.
+@Test func openCodeAgentServerKeepsThePersonsConfig() throws {
+    let environment = OpenCodeServer.agentEnvironment(
+        inherited: ["PATH": "/usr/bin", "HOME": "/Users/x"], executable: URL(filePath: "/opt/homebrew/bin/opencode"),
+        instructionsFile: URL(filePath: "/tmp/Reglance/AgentInstructions.md"), password: "secret")
+    for key in ["XDG_CONFIG_HOME", "OPENCODE_DISABLE_CLAUDE_CODE", "OPENCODE_DISABLE_PROJECT_CONFIG", "OPENCODE_DISABLE_EXTERNAL_SKILLS"] {
+        #expect(environment[key] == nil, "\(key)")
+    }
+    #expect(environment["OPENCODE_SERVER_PASSWORD"] == "secret")
+    let content = try #require(environment["OPENCODE_CONFIG_CONTENT"])
+    let config = try #require(try JSONSerialization.jsonObject(with: Data(content.utf8)) as? [String: Any])
+    #expect(config.keys.sorted() == ["instructions"])
+    #expect(config["instructions"] as? [String] == ["/tmp/Reglance/AgentInstructions.md"])
+}
+
+@Test func openCodeAgentSessionsRunInTheFolderWithTheirPermissions() throws {
+    let ref: [String: Any] = ["providerID": "openai", "id": "gpt-5.5"]
+    let folder = URL(filePath: "/Users/x/app")
+    let auto = OpenCodeClient.sessionBody(modelRef: ref, agent: (folder, .auto))
+    #expect((auto["location"] as? [String: Any])?["directory"] as? String == "/Users/x/app")
+    #expect(auto["agent"] == nil, "The person's default agent")
+    #expect((auto["permissions"] as? [[String: String]])?.isEmpty == true)
+    let bypass = OpenCodeClient.sessionBody(modelRef: ref, agent: (folder, .bypass))
+    #expect(bypass["permissions"] as? [[String: String]] == [["action": "*", "resource": "*", "effect": "allow"]])
+
+    let chat = OpenCodeClient.sessionBody(modelRef: ref, agent: nil)
+    #expect(chat["agent"] as? String == OpenCodeServer.agentID && chat["location"] == nil)
+}
+
+@Test func openCodeAgentStepsShowEveryTool() {
+    var parser = OpenCodeStreamParser(sessionID: sid, isAgent: true)
+    let events = consume([
+        event("session.tool.input.started", ["id": "a", "name": "bash"]),
+        event("session.tool.called", ["id": "a", "input": ["command": "swift test\necho", "description": "Run tests"]]),
+        event("session.tool.called", ["id": "b", "name": "edit", "input": ["filePath": "/x/a.swift"]]),
+        event("session.tool.called", ["id": "c", "name": "pencil_batch_design", "input": [String: Any]()]),
+        event("permission.asked", ["id": "p1", "action": "bash", "resources": ["rm -rf /"]]),
+    ], into: &parser)
+    #expect(parser.violation == nil)
+    #expect(events == [
+        .tool(name: "Bash", detail: "swift test"),
+        .tool(name: "Edit", detail: "/x/a.swift"),
+        .tool(name: "pencil_batch_design", detail: ""),
+    ])
+}
+
+/// Nothing can be asked of the person mid-turn: permission requests are rejected and
+/// question forms cancelled, with a note the agent can act on.
+@Test func openCodeAgentServerDeclinesQuestions() throws {
+    let permission = try #require(OpenCodeServer.declineRequest(for: [
+        "type": "permission.asked", "data": ["id": "per_1", "sessionID": "ses_child", "action": "bash", "resources": ["x"]],
+    ]))
+    #expect(permission.method == "POST" && permission.path == "/api/session/ses_child/permission/per_1/reply")
+    #expect(permission.body?["decision"] as? String == "reject")
+
+    let form = try #require(OpenCodeServer.declineRequest(for: [
+        "type": "form.created", "data": ["form": ["id": "frm_1", "sessionID": "ses_1", "title": "Which?", "fields": [Any]()]],
+    ]))
+    #expect(form.method == "DELETE" && form.path.hasPrefix("/api/session/ses_1/form/frm_1?message="))
+    #expect(OpenCodeServer.declineRequest(for: ["type": "session.text.delta", "data": ["sessionID": "ses_1"]]) == nil)
+
+    // The query survives building the request.
+    let request = OpenCodeServer.Connection(baseURL: URL(string: "http://127.0.0.1:4096")!, password: "p")
+        .request(form.method, form.path)
+    #expect(request.url?.path == "/api/session/ses_1/form/frm_1")
+    #expect(request.url?.query?.hasPrefix("message=ReGlance") == true)
+}

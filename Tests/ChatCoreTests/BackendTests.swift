@@ -55,16 +55,22 @@ private func router() -> (BackendRouter, [Backend: ScriptedClient]) {
     #expect(chat.title == "codex title")
 }
 
-@MainActor @Test func agentChatsRunOnClaudeOnly() async throws {
+/// Agent mode runs on every backend: the chat's own, with its folder and permissions.
+@MainActor @Test func agentChatsRunOnTheirOwnBackend() async throws {
     let store = ChatStore.temporary()
     defer { store.removeDirectory() }
     let (router, clients) = router()
     let controller = ChatController(store: store, client: router)
-    let id = controller.send("Run the tests", model: ChatModel(backend: .codex, id: "gpt-5.5"),
-                             agentDirectory: FileManager.default.temporaryDirectory, to: nil)
-    await controller.waitForReply(id)
-    #expect(clients.values.allSatisfy { $0.requests.isEmpty })
-    #expect(controller.chat(id)?.messages.last?.error == "Agent mode works with Claude Code only for now.")
+    let folder = FileManager.default.temporaryDirectory
+    for backend in [Backend.codex, .opencode] {
+        let model = ChatModel(backend: backend, id: backend == .codex ? "gpt-5.5" : "openai/gpt-5.5")
+        let id = controller.send("Run the tests", model: model, agentDirectory: folder, agentPermissions: .bypass, to: nil)
+        await controller.waitForReply(id)
+        #expect(controller.chat(id)?.messages.last?.error == nil)
+        let request = try #require(clients[backend]?.requests.last)
+        #expect(request.agentDirectory == folder && request.permissions == .bypass)
+    }
+    #expect(clients[.claude]?.requests.isEmpty == true)
 }
 
 @Test func claudeModelsComeFromTheCLIsInitializeResponse() throws {

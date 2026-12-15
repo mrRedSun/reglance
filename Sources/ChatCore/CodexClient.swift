@@ -176,10 +176,28 @@ final class CodexServer: @unchecked Sendable {
         return id
     }
 
-    /// Answers a server request (an approval) by declining it.
-    func decline(_ request: [String: Any]) {
+    /// Answers a server request with a refusal, in the shape its method expects. Reglance
+    /// has no prompt to show mid-turn: an approval Codex still asks for is declined, an MCP
+    /// server's question cancelled, and a request for the person's input left unanswered.
+    func refuse(_ request: [String: Any]) {
         guard let id = request["id"] else { return }
-        send(["jsonrpc": "2.0", "id": id, "result": ["decision": "decline"]])
+        let method = request["method"] as? String ?? ""
+        if let result = Self.refusal(for: method) {
+            send(["jsonrpc": "2.0", "id": id, "result": result])
+        } else {
+            send(["jsonrpc": "2.0", "id": id, "error": ["code": -32601, "message": "ReGlance doesn't handle \(method)."]])
+        }
+    }
+
+    static func refusal(for method: String) -> [String: Any]? {
+        switch method {
+        case "item/commandExecution/requestApproval", "item/fileChange/requestApproval": ["decision": "decline"]
+        case "execCommandApproval", "applyPatchApproval": ["decision": "denied"]
+        case "mcpServer/elicitation/request": ["action": "decline"]
+        case "item/tool/requestUserInput": ["answers": [String: Any]()]
+        case "item/permissions/requestApproval": ["permissions": [String: Any]()]
+        default: nil
+        }
     }
 
     private func send(_ object: [String: Any]) {
@@ -204,8 +222,10 @@ final class CodexServer: @unchecked Sendable {
 }
 
 /// The `codex` CLI as a streaming chat: one `codex app-server` per turn (it starts in a
-/// fraction of a second), restricted to web search by `CodexLockdown`, with Reglance's
-/// system prompt replacing Codex's own. Agent mode is refused by `BackendRouter`.
+/// fraction of a second). An ordinary chat is restricted to web search by `CodexLockdown`,
+/// with Reglance's system prompt replacing Codex's own. An agent chat runs the person's own
+/// Codex (config, MCP servers, skills, AGENTS.md) in the chosen folder, with Codex's system
+/// prompt and Reglance's widget instructions added as developer instructions.
 public struct CodexClient: ChatStreamingClient {
     public let workingDirectory: URL
     /// The person's preferences from Settings, read for every message.
@@ -225,26 +245,45 @@ public struct CodexClient: ChatStreamingClient {
         "userMessage", "agentMessage", "reasoning", "plan", "webSearch", "contextCompaction",
     ]
 
-    /// Thread settings for every chat turn. The person's own config may default to full
-    /// access, so the sandbox and approvals are always set here.
-    static func threadParams(cwd: URL, model: ChatModel, instructions: String) -> [String: Any] {
-        [
+    /// Thread settings for every turn. The person's own config may default to full access,
+    /// so the sandbox and approvals are always set here.
+    ///
+    /// An agent chat in auto mode runs in Codex's workspace sandbox, where edits and commands
+    /// in the folder just run; anything needing more (the network, other folders) goes to
+    /// Codex's auto-review, a subagent that approves or denies it, like Claude Code's auto
+    /// mode. Bypassing gives full access with no approvals.
+    static func threadParams(cwd: URL, model: ChatModel, instructions: String,
+                             agent: AgentPermissions? = nil) -> [String: Any] {
+        var params: [String: Any] = [
             "cwd": cwd.path,
             "model": model.id,
-            "sandbox": "read-only",
-            "approvalPolicy": "never",
-            "baseInstructions": instructions,
             // Forked by the next turn and by regenerate, so it must be saved.
             "ephemeral": false,
         ]
+        switch agent {
+        case nil:
+            params["sandbox"] = "read-only"
+            params["approvalPolicy"] = "never"
+            params["baseInstructions"] = instructions
+        case .auto:
+            params["sandbox"] = "workspace-write"
+            params["approvalPolicy"] = "on-request"
+            params["approvalsReviewer"] = "auto_review"
+            params["developerInstructions"] = instructions
+        case .bypass:
+            params["sandbox"] = "danger-full-access"
+            params["approvalPolicy"] = "never"
+            params["developerInstructions"] = instructions
+        }
+        return params
     }
 
     public func send(_ content: [ContentBlock], model: ChatModel, effort: Effort = .automatic, resume sessionID: String?,
                      agentDirectory: URL? = nil, permissions: AgentPermissions = .auto,
                      steering: Steering = Steering()) -> AsyncThrowingStream<ChatEvent, Error> {
         .turn { continuation in
-            try await run(content: content, model: model, effort: effort, resume: sessionID, steering: steering,
-                          continuation: continuation)
+            try await run(content: content, model: model, effort: effort, resume: sessionID,
+                          agent: agentDirectory.map { ($0, permissions) }, steering: steering, continuation: continuation)
         }
     }
 
@@ -253,20 +292,26 @@ public struct CodexClient: ChatStreamingClient {
     }
 
     private func run(content: [ContentBlock], model: ChatModel, effort: Effort, resume sessionID: String?,
-                     steering: Steering, continuation: AsyncThrowingStream<ChatEvent, Error>.Continuation) async throws {
+                     agent: (folder: URL, permissions: AgentPermissions)?, steering: Steering,
+                     continuation: AsyncThrowingStream<ChatEvent, Error>.Continuation) async throws {
         guard let executable = CodexBackend.executableURL() else { throw ChatError.cliNotFound(.codex) }
         if Self.containsPDF(content) {
             throw ChatError.failed("Codex chats can't read PDFs. Remove the PDF, or ask in a Claude chat.")
         }
-        let server = try CodexServer(executable: executable, workingDirectory: workingDirectory)
+        let directory = try agent.map { try AgentFolder.require($0.folder) } ?? workingDirectory
+        let server = try CodexServer(executable: executable, workingDirectory: directory,
+                                     arguments: agent == nil ? CodexLockdown.currentArguments() : ["app-server"])
         defer { server.terminate() }
         let turn = TurnHandle(server: server)
         defer { turn.removeImages() }
         let images = try turn.writeImages(content)
         try await withTaskCancellationHandler {
             try await server.handshake()
-            var params = Self.threadParams(cwd: workingDirectory, model: model,
-                                           instructions: SystemPrompt.make(preferences: preferences(), assistant: "Codex"))
+            let instructions = agent == nil
+                ? SystemPrompt.make(preferences: preferences(), assistant: "Codex")
+                : SystemPrompt.agentAppendix(preferences: preferences())
+            var params = Self.threadParams(cwd: directory, model: model, instructions: instructions,
+                                           agent: agent?.permissions)
             // Each turn gets its own thread: a new one, or a fork of the previous reply's.
             // Earlier ids stay unchanged, which regenerate relies on.
             let thread: [String: Any]
@@ -287,12 +332,11 @@ public struct CodexClient: ChatStreamingClient {
             turn.set(threadID: threadID, turnID: (started["turn"] as? [String: Any])?["id"] as? String)
             steering.open { content in await turn.steer(content) }
 
-            var parser = CodexStreamParser()
+            var parser = CodexStreamParser(isAgent: agent != nil)
             for await notification in server.notifications {
                 let object = notification.value
                 if Self.isServerRequest(object) {
-                    // A plain chat never approves anything.
-                    server.decline(object)
+                    server.refuse(object)
                     continue
                 }
                 let events = parser.consume(object)
@@ -410,7 +454,7 @@ public struct CodexClient: ChatStreamingClient {
                 ])
                 var parser = CodexStreamParser()
                 for await notification in server.notifications {
-                    if Self.isServerRequest(notification.value) { server.decline(notification.value); continue }
+                    if Self.isServerRequest(notification.value) { server.refuse(notification.value); continue }
                     _ = parser.consume(notification.value)
                     if parser.isFinished || parser.violation != nil { break }
                 }
@@ -424,7 +468,10 @@ public struct CodexClient: ChatStreamingClient {
 }
 
 /// Turns `codex app-server` notifications into `ChatEvent`s, like `StreamParser` does for Claude.
+/// In an ordinary chat anything beyond web search stops the reply; in an agent chat each
+/// command, file change and tool call shows as a step.
 struct CodexStreamParser {
+    var isAgent = false
     private(set) var turn = TurnState()
     var text: String { turn.text }
     var isFinished: Bool { turn.isFinished }
@@ -442,6 +489,7 @@ struct CodexStreamParser {
         let params = notification["params"] as? [String: Any] ?? [:]
         switch method {
         case "mcpServer/startupStatus/updated":
+            guard !isAgent else { return [] }
             let name = params["name"] as? String ?? "an MCP server"
             turn.violation = "Codex started \(name), which Reglance chats don't allow. Remove it from ~/.codex/config.toml or ask in a Claude chat."
             return []
@@ -494,7 +542,8 @@ struct CodexStreamParser {
 
     private mutating func itemStarted(_ item: [String: Any]) -> [ChatEvent] {
         let type = item["type"] as? String ?? ""
-        guard CodexClient.allowedItemTypes.contains(type) else {
+        if isAgent, let step = Self.agentStep(item) { return [step] }
+        guard isAgent || CodexClient.allowedItemTypes.contains(type) else {
             turn.violation = "Codex tried to use a tool (\(type)) that Reglance chats don't allow, so the reply was stopped."
             return []
         }
@@ -513,6 +562,34 @@ struct CodexStreamParser {
             return [.tool(name: "WebSearch", detail: item["query"] as? String ?? "")]
         default:
             return []
+        }
+    }
+
+    /// An agent chat's step, named like Claude Code's tools so both read the same: a command
+    /// is Bash, a file change Edit, a viewed image Read, a sub-agent Agent.
+    static func agentStep(_ item: [String: Any]) -> ChatEvent? {
+        func firstLine(_ value: Any?) -> String {
+            (value as? String)?.split(whereSeparator: \.isNewline).first.map(String.init) ?? ""
+        }
+        switch item["type"] as? String {
+        case "commandExecution":
+            return .tool(name: "Bash", detail: firstLine(item["command"]))
+        case "fileChange":
+            let paths = (item["changes"] as? [[String: Any]] ?? []).compactMap { $0["path"] as? String }
+            return .tool(name: "Edit", detail: paths.count > 1 ? "\(paths.count) files" : paths.first ?? "")
+        case "mcpToolCall":
+            let server = item["server"] as? String ?? "MCP"
+            return .tool(name: "\(server) \(item["tool"] as? String ?? "")".trimmingCharacters(in: .whitespaces), detail: "")
+        case "dynamicToolCall":
+            return .tool(name: item["tool"] as? String ?? "Tool", detail: "")
+        case "collabAgentToolCall":
+            return .tool(name: "Agent", detail: firstLine(item["prompt"]))
+        case "imageView":
+            return .tool(name: "Read", detail: item["path"] as? String ?? "")
+        case "imageGeneration":
+            return .tool(name: "Image", detail: "")
+        default:
+            return nil
         }
     }
 

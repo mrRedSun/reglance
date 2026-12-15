@@ -56,7 +56,7 @@ Your terminal needs Screen Recording permission. Leave the mouse alone while it 
 
 ## How it talks to the backends
 
-Each chat runs on one CLI backend, chosen by the model it starts with: Claude Code, Codex or OpenCode. `BackendRouter` sends every turn and title request to the chat's own backend, so a conversation never reaches another provider. Agent mode runs on Claude Code only. Codex and OpenCode can be switched off in Settings.
+Each chat runs on one CLI backend, chosen by the model it starts with: Claude Code, Codex or OpenCode. `BackendRouter` sends every turn and title request to the chat's own backend, so a conversation never reaches another provider. Agent mode runs on every backend, in the chat's folder with the CLI's own environment (see each backend below). Codex and OpenCode can be switched off in Settings.
 
 The picker's models come from each CLI and are cached in `Models.json`; opening the bar or the chats window refreshes them at most hourly, and Check Again in Settings refreshes them at once:
 
@@ -79,13 +79,21 @@ Install Codex (`brew install --cask codex`) and run `codex` once to sign in; Set
 
 Codex reads your own `~/.codex`, where its sign-in lives; Reglance never copies credentials. To keep a chat to web search, it disables every MCP server named in your `config.toml` and the features that add tools or run code (the shell, hooks, apps, plugins, skills, sub-agents, goals, image tools, the browser, computer use and memories), and runs each thread read-only with approvals off. If Codex still starts an MCP server or anything but a web search, the reply stops with an error. Your global `~/.codex/AGENTS.md` is still loaded, because Codex has no setting to skip it, and Codex chats appear in your Codex history. PDFs aren't supported.
 
+An agent chat runs `codex app-server` without the lockdown, in the agent folder, so your config, MCP servers, skills and the folder's AGENTS.md apply. Codex keeps its own system prompt, and Reglance's widget instructions go in as developer instructions. Auto mode is the `workspace-write` sandbox with approvals on request, reviewed by Codex's `auto_review` subagent; bypassing is `danger-full-access` with approvals off. Any request Codex still sends to Reglance (an approval, an MCP elicitation, a question) is refused in the shape its method expects (`CodexServer.refuse`), because Reglance can't ask mid-turn. Commands, file changes and tool calls show as steps under Claude Code's tool names.
+
 ### OpenCode
 
 Install OpenCode 2 (`brew install opencode`) and sign in to a provider with `opencode auth login`; Settings checks the version and the signed-in providers. OpenCode lists every model of every signed-in provider, so Settings has a list where you turn on the ones the picker shows.
 
 Reglance runs its own `opencode serve` (the v2 API) on 127.0.0.1, on a free port, behind a random password per launch. It runs under a small shell holding a pipe from Reglance (`ParentGuard`), so it stops however Reglance ends, crashes and force quits included. It starts on the first OpenCode request and restarts when the system prompt changes (the date or your preferences), never during a reply. The server reads a private config folder (`OpenCodeWorkdir/Config`), so your OpenCode MCP servers, plugins and instructions stay out while your sign-ins still work. That config defines one agent, `reglance`, with Reglance's system prompt and permissions that deny everything except web fetch and search; anything else that starts stops the reply. Each reply is its own session, forked from the previous reply's, and Stop interrupts it. Images and PDFs work when the model accepts them.
 
-Rich replies (charts, HTML widgets, documents) are fenced code blocks with a custom language tag. `design/widgets.md` has the format.
+Agent chats use a second server (`OpenCodeServer.agent`) with your own OpenCode environment: your config, agents, MCP servers and plugins, and each folder's AGENTS.md. Reglance adds one config layer through `OPENCODE_CONFIG_CONTENT`, an `instructions` entry pointing at `OpenCodeWorkdir/AgentInstructions.md` with the widget instructions. Each agent session runs your default agent in the agent folder (`location.directory`). Auto mode adds no rules, so your permission settings decide; bypassing adds an allow-everything rule, set again after each fork. The agent server rejects every permission request and cancels every question form, subagents' included (`declineQuestions`), so a turn never waits for an answer.
+
+Rich replies (charts, HTML widgets, documents) are fenced code blocks with a custom language tag. `design/widgets.md` has the format. A reply's Markdown between widgets is one attributed string in one read-only `NSTextView` (`MarkdownText`), so a selection runs across paragraphs, lists, code and tables.
+
+## Updates
+
+A Homebrew install updates itself (`Updater`). Once a day it reads `Formula/reglance.rb` on `main` from GitHub; when the formula's version is newer than the running app, it runs `brew update` and `brew upgrade mrredsun/reglance/reglance` (unless Settings › General turns automatic installs off), then offers Restart to Update in the menu bar menu, the app menu and Settings. It never restarts on its own. A local build, a `--HEAD` install and demo mode don't check. Because the updater reads the formula rather than the tags, installed copies see a release once `scripts/release.sh` has pushed the checksum commit.
 
 ## Where things live
 
@@ -93,7 +101,7 @@ Everything is stored under `~/Library/Application Support/Reglance/`:
 
 - `Chats/<id>.json`: one file per chat (title, timestamps, model, effort, pin/archive state, agent folder, Claude session id, messages).
 - `Chats/<id>/`: copies of that chat's attachments.
-- `ClaudeWorkdir/`, `CodexWorkdir/`, `OpenCodeWorkdir/`: the empty folders each CLI runs in for ordinary chats, so no project files or instructions get picked up. Agent chats run in their chosen folder. `OpenCodeWorkdir/Config` is the OpenCode server's private config.
+- `ClaudeWorkdir/`, `CodexWorkdir/`, `OpenCodeWorkdir/`: the empty folders each CLI runs in for ordinary chats, so no project files or instructions get picked up. Agent chats run in their chosen folder. `OpenCodeWorkdir/Config` is the OpenCode chat server's private config, and `OpenCodeWorkdir/AgentInstructions.md` the agent server's widget instructions.
 - `Models.json`: each backend's model list, as its CLI last gave it.
 
 ## Code layout
@@ -105,9 +113,9 @@ Everything is stored under `~/Library/Application Support/Reglance/`:
   - Demo and tests: `DemoMode`, `DemoContent`, `ScriptedClient` (plays back events and records requests, for both test targets).
 - `Sources/Reglance`: the app.
   - Windows: `AppDelegate` (menus, status item, hotkey wiring), `FloatingPanel` (non-activating panel and its shortcuts), `MainWindow` (controller and title accessory), `Sidebar` (library list, rows, rename), `ConversationView`, `SettingsWindow` (toolbar tabs: login item, shortcut recorder and personal preferences; agent permissions; providers with their switches and doctor checks, which live in `ChatCore`), `WindowPresentation`, `WindowDragRegion`, `PanelResize` (the floating bar's saved size and the reply panel's resize edges).
-  - Composer: `ComposerSession` (one per window: draft, attachments, model, effort, agent folder, picker and model lock, with send, new chat and agent-mode actions), `PromptBarView` (the one composer view both windows use), `PromptEditor` (native text, screenshot paste, Return that sends on release or talks while held), `Dictation` (on-device speech to text with `SpeechAnalyzer`, merged into the draft), `Attachments`, `ModelPickerView`, `ModelLibrary` (the cached model lists, provider switches and `ModelLock`), `AgentMode` (confirmations, permissions, folder picker, badge), `PlayfulPrompts`.
-  - Replies: `ReplyView` (expanded panel and `MessageView`, which renders every message in both windows), `ReplyBody` (markdown, chart and document cards), `HTMLWidget` (sandboxed web view), `MarkdownText`, `NerdStats` (the stats under replies while ⌥ is held, and `OptionKey`, which tracks it), `Controls` (shared small buttons).
-  - Shared: `Preferences` (the app's defaults domain, `LastModelChoice`, `NewChatAfter`), `WindowMotion` (`BloomMotion`, `ComposerMotion` and sidebar layout), `HotKey` (Carbon global hotkey, no Accessibility permission needed, and the saved shortcut), `OpenCodeSettings`, `DemoScene` (README shots).
+  - Composer: `ComposerSession` (one per window: draft, attachments, model, effort, agent folder, picker and model lock, with send, new chat and agent-mode actions), `PromptBarView` (the one composer view both windows use), `PromptEditor` (native text, screenshot paste, Return that sends on release or talks while held), `Dictation` (on-device speech to text with `SpeechAnalyzer`, merged into the draft), `Attachments`, `ModelPickerView`, `ModelLibrary` (the cached model lists and provider switches), `AgentMode` (confirmations, permissions, folder picker, badge), `PlayfulPrompts`.
+  - Replies: `ReplyView` (expanded panel and `MessageView`, which renders every message in both windows), `ReplyBody` (markdown, chart and document cards), `HTMLWidget` (sandboxed web view), `MarkdownText` (the Markdown parser and the one text view a reply's text is selected in), `NerdStats` (the stats under replies while ⌥ is held, and `OptionKey`, which tracks it), `Controls` (shared small buttons).
+  - Shared: `Preferences` (the app's defaults domain, `LastModelChoice`, `NewChatAfter`), `WindowMotion` (`BloomMotion`, `ComposerMotion` and sidebar layout), `HotKey` (Carbon global hotkey, no Accessibility permission needed, and the saved shortcut), `OpenCodeSettings`, `DemoScene` (README shots), `Updates` (the Homebrew updater).
 - `Tests`: each target has a `TestSupport.swift`. `ChatCoreTests` has temporary stores; `ReglanceTests` has the shared helpers (`makeChats`, `makeComposer`, `findView`, throwaway folders and preferences) and `HeadlessWindows.swift` the `.headlessWindows` trait.
 - `Formula/reglance.rb`: the Homebrew formula. `scripts/build-app.sh` does the same build locally.
 - `scripts/make-icon.swift`: draws the app icon and writes `Resources/AppIcon.icns`. Rerun it after changing the drawing.

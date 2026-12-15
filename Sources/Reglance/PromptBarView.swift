@@ -120,7 +120,7 @@ struct PromptBarView: View {
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
-                    .help("Choose the folder Claude works in")
+                    .help("Choose the folder the agent works in")
                 } else {
                     Label(AgentMode.displayPath(directory), systemImage: "folder")
                         .help(directory.path)
@@ -131,14 +131,6 @@ struct PromptBarView: View {
             .lineLimit(1)
             .truncationMode(.middle)
             Spacer(minLength: 0)
-            if let replaced = session.modelLock.switchedFrom, replaced.backend != .claude {
-                // Agent mode runs on Claude Code only; the earlier model returns when it's off.
-                Text("Runs on Claude Code")
-                    .font(.system(size: 11))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .help("\(ModelLibrary.shared.name(for: replaced)) comes back when agent mode is off.")
-            }
         }
         .padding(.top, 4)
     }
@@ -365,8 +357,8 @@ private struct AgentToggle: View {
         .keyboardShortcut("a", modifiers: [.command, .shift])
         .padding(.bottom, 2)
         .help(isOn ? "Turn off agent mode (⌘⇧A)"
-              : permissions == .auto ? "Agent mode: run Claude Code in auto mode (⌘⇧A)"
-              : "Agent mode: run Claude Code with permission prompts bypassed (⌘⇧A)")
+              : permissions == .auto ? "Agent mode: run the model's CLI in a folder, in auto mode (⌘⇧A)"
+              : "Agent mode: run the model's CLI in a folder, with permission prompts bypassed (⌘⇧A)")
         .accessibilityLabel("Agent mode")
         .accessibilityValue(isOn ? (permissions == .auto ? "On, auto mode" : "On, permissions bypassed") : "Off")
     }

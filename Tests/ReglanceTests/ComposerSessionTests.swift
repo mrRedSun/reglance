@@ -93,55 +93,48 @@ struct ComposerSessionTests {
         turn.finish()
     }
 
-    @Test func aNewAgentChatLocksTheModelToClaudeAndGivesItBack() {
-        let composer = makeComposer()
+    /// Agent mode runs on every backend, so turning it on keeps the model the person chose.
+    @Test func aNewAgentChatKeepsTheChosenModel() async throws {
+        let chats = makeChats(client: DemoClient(wordDelay: .zero))
+        let composer = makeComposer(chats: chats)
         let codex = ChatModel(backend: .codex, id: "gpt-5.5")
         composer.model = codex
-        composer.agentDirectory = testDirectory()
-        composer.applyModelLock()
-        #expect(composer.model.backend == .claude)
-        #expect(composer.modelLock.switchedFrom == codex)
-        composer.agentDirectory = nil
+        composer.agentDirectory = testDirectory("agent")
         composer.applyModelLock()
         #expect(composer.model == codex)
+        #expect(composer.lockedBackend == nil)
+
+        composer.text = "List the files"
+        composer.send()
+        let chat = try #require(composer.chat)
+        #expect(chat.model == codex && chat.isAgent)
+        await chats.waitForReply(chat.id)
     }
 
-    @Test func theModelLockIsNotRecordedAsTheLastChoice() {
+    /// An open chat never moves to another provider, and putting its model back isn't
+    /// recorded as the person's choice for the next new chat.
+    @Test func anOpenChatKeepsItsBackendWithoutChangingTheLastChoice() async throws {
         let defaults = testDefaults()
-        let composer = ComposerSession(chats: makeChats(), lastChoice: LastModelChoice(defaults: defaults))
+        let chats = makeChats(client: DemoClient(wordDelay: .zero))
         let codex = ChatModel(backend: .codex, id: "gpt-5.5")
-        composer.model = codex
-        composer.effort = .high
-        composer.agentDirectory = testDirectory()
+        let id = chats.send("Hi", model: codex, to: nil)
+        await chats.waitForReply(id)
+        let composer = ComposerSession(chats: chats, lastChoice: LastModelChoice(defaults: defaults))
+        composer.model = .opus
+        composer.open(id)
+        #expect(composer.lockedBackend == .codex)
+        composer.model = .sonnet // as if picked before the picker narrowed to Codex
         composer.applyModelLock()
-        #expect(composer.model.backend == .claude)
-        // The other window's next new chat still starts on what the person chose.
-        #expect(LastModelChoice(defaults: defaults).model == codex)
-        #expect(LastModelChoice(defaults: defaults).effort == .high)
+        #expect(composer.model == codex)
+        #expect(LastModelChoice(defaults: defaults).model == .sonnet)
     }
 
-    @Test func adoptingAChoiceFromTheOtherWindowKeepsANewAgentChatOnClaude() {
-        let defaults = testDefaults()
-        let composer = ComposerSession(chats: makeChats(), lastChoice: LastModelChoice(defaults: defaults))
-        composer.agentDirectory = testDirectory()
-        composer.applyModelLock()
-        // Picked in the chats window while the bar was hidden in agent mode.
-        let codex = ChatModel(backend: .codex, id: "gpt-5.5")
-        LastModelChoice(defaults: defaults).model = codex
-        composer.adoptLastChoice()
-        #expect(composer.model.backend == .claude)
-        composer.agentDirectory = nil
-        composer.applyModelLock()
-        #expect(composer.model == codex, "Turning agent mode off gives the adopted choice back")
-    }
-
-    @Test func aNewerChoiceWinsOverTheModelAnEarlierAgentChatReplaced() async {
+    @Test func aNewChatAfterAnAgentChatStartsOnTheLatestChoice() async {
         let defaults = testDefaults()
         let chats = makeChats(client: DemoClient(wordDelay: .zero))
         let composer = ComposerSession(chats: chats, lastChoice: LastModelChoice(defaults: defaults))
         composer.model = ChatModel(backend: .codex, id: "gpt-5.5")
         composer.agentDirectory = testDirectory("agent")
-        composer.applyModelLock()
         composer.text = "List the files"
         composer.send()
         if let id = composer.chatID { await chats.waitForReply(id) }

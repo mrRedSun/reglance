@@ -32,7 +32,7 @@ struct ConversationView: View {
             .defaultScrollAnchor(.bottom)
             .safeAreaInset(edge: .top, spacing: 0) {
                 if let chat, let directory = chat.agentDirectory {
-                    AgentBanner(directory: directory, permissions: chat.agentPermissions)
+                    AgentBanner(directory: directory, permissions: chat.agentPermissions, backend: chat.backend)
                 }
             }
             .overlay {
@@ -67,11 +67,12 @@ struct ConversationView: View {
 private struct AgentBanner: View {
     let directory: URL
     let permissions: AgentPermissions
+    let backend: Backend
 
     var body: some View {
         HStack(spacing: 10) {
             AgentModeBadge(permissions: permissions)
-            Text(permissions.explanation(in: AgentMode.displayPath(directory)))
+            Text(permissions.explanation(on: backend, in: AgentMode.displayPath(directory)))
                 .font(.system(size: 12.5))
                 .lineLimit(1)
                 .truncationMode(.middle)
