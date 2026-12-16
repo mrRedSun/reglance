@@ -120,18 +120,53 @@ private func router() -> (BackendRouter, [Backend: ScriptedClient]) {
     #expect(ChatModel(backend: .opencode, id: "zai/glm-5.3").fallbackName == "glm-5.3")
 }
 
-@Test func popularClaudeAndOpenAIFamiliesGetTheirOwnSymbol() {
-    #expect(ModelSymbol.symbol(for: "claude-haiku-5-5") == "bolt")
-    #expect(ModelSymbol.symbol(for: "claude-sonnet-5-5") == "wand.and.stars")
-    #expect(ModelSymbol.symbol(for: "claude-opus-5-5") == "brain")
-    #expect(ModelSymbol.symbol(for: "claude-fable-5-2") == "book.closed")
-    #expect(ModelSymbol.symbol(for: "gpt-5.5") == "atom")
-    #expect(ModelSymbol.symbol(for: "openai/gpt-5.5") == "atom")
-    #expect(ModelSymbol.symbol(for: "gpt-5.5-codex-mini") == "chevron.left.forwardslash.chevron.right")
-    #expect(ModelSymbol.symbol(for: "gpt-5.5-mini") == "hare")
-    #expect(ModelSymbol.symbol(for: "gpt-5.5-pro") == "crown")
-    #expect(ModelSymbol.symbol(for: "o3") == "lightbulb")
-    #expect(ModelSymbol.symbol(for: "zai/glm-5.3") == "sparkles")
+@Test func modelIconDetectsProviderAndVariantAcrossBackends() {
+    // Anthropic / Claude — identical across Claude Code, OpenCode, Antigravity, Copilot
+    #expect(ModelIcon.icon(for: "claude-opus-5-5") == ModelIcon(provider: .anthropic, variant: .pro))
+    #expect(ModelIcon.icon(for: "claude-haiku-5-5") == ModelIcon(provider: .anthropic, variant: .fast))
+    #expect(ModelIcon.icon(for: "anthropic/claude-sonnet-5-5") == ModelIcon(provider: .anthropic, variant: .standard))
+    #expect(ModelIcon.icon(for: "claude-fable-5-2") == ModelIcon(provider: .anthropic, variant: .creative))
+    #expect(ModelIcon.icon(for: "haiku") == ModelIcon(provider: .anthropic, variant: .fast))
+    #expect(ModelIcon.icon(for: "github-copilot/claude-opus-5-5") == ModelIcon.icon(for: "claude-opus-5-5"))
+    #expect(ModelIcon.icon(for: "anthropic/claude-opus-5-5") == ModelIcon.icon(for: "claude-opus-5-5"))
+
+    // OpenAI — standard, mini/nano, pro, reasoning (o-series), codex
+    #expect(ModelIcon.icon(for: "gpt-6-sol") == ModelIcon(provider: .openAI, variant: .standard))
+    #expect(ModelIcon.icon(for: "openai/gpt-5.5") == ModelIcon(provider: .openAI, variant: .standard))
+    #expect(ModelIcon.icon(for: "gpt-5.5-mini") == ModelIcon(provider: .openAI, variant: .fast))
+    #expect(ModelIcon.icon(for: "gpt-5.5-nano") == ModelIcon(provider: .openAI, variant: .fast))
+    #expect(ModelIcon.icon(for: "gpt-5.5-pro") == ModelIcon(provider: .openAI, variant: .pro))
+    #expect(ModelIcon.icon(for: "gpt-6-astra") == ModelIcon(provider: .openAI, variant: .pro))
+    #expect(ModelIcon.icon(for: "gpt-6-luna") == ModelIcon(provider: .openAI, variant: .fast))
+    #expect(ModelIcon.icon(for: "openai/o3") == ModelIcon(provider: .openAI, variant: .reasoning))
+    #expect(ModelIcon.icon(for: "openai/o4-mini") == ModelIcon(provider: .openAI, variant: .fast))
+    #expect(ModelIcon.icon(for: "gpt-5.3-codex") == ModelIcon(provider: .openAI, variant: .coding))
+    #expect(ModelIcon.icon(for: "gpt-5.5-codex-mini") == ModelIcon(provider: .openAI, variant: .coding))
+
+    // Google Gemini — Gemini 4 family, orchestrator, flash, pro
+    #expect(ModelIcon.icon(for: "gemini-4-neon") == ModelIcon(provider: .googleGemini, variant: .neon))
+    #expect(ModelIcon.icon(for: "gemini-4-carbon") == ModelIcon(provider: .googleGemini, variant: .carbon))
+    #expect(ModelIcon.icon(for: "gemini-4-hydrogen") == ModelIcon(provider: .googleGemini, variant: .hydrogen))
+    #expect(ModelIcon.icon(for: "gemini-pro-orchestrator") == ModelIcon(provider: .googleGemini, variant: .orchestrator))
+    #expect(ModelIcon.icon(for: "gemini-pro-orchestrator-neon") == ModelIcon(provider: .googleGemini, variant: .orchestrator))
+    #expect(ModelIcon.icon(for: "gemini-pro-orchestrator-argon") == ModelIcon(provider: .googleGemini, variant: .orchestrator))
+    #expect(ModelIcon.icon(for: "gemini-3.8-flash") == ModelIcon(provider: .googleGemini, variant: .fast))
+    #expect(ModelIcon.icon(for: "google/gemini-2.5-pro") == ModelIcon(provider: .googleGemini, variant: .pro))
+
+    // Z.ai / GLM — provider prefix never leaks into variant (`zai-coding-plan/` is not `.coding`)
+    #expect(ModelIcon.icon(for: "zai-coding-plan/glm-5.3") == ModelIcon(provider: .zai, variant: .standard))
+    #expect(ModelIcon.icon(for: "zai/glm-4.5-flash") == ModelIcon(provider: .zai, variant: .fast))
+    #expect(ModelIcon.icon(for: "zai/glm-4.5-pro") == ModelIcon(provider: .zai, variant: .pro))
+
+    // Provider-prefix fallback and unknown fallback
+    #expect(ModelIcon.icon(for: "openrouter/z-ai/custom") == ModelIcon(provider: .zai, variant: .standard))
+    #expect(ModelIcon.icon(for: "acme/mystery-1") == ModelIcon(provider: .other, variant: .standard))
+    #expect(ModelIcon.icon(for: "acme/my-pro-model") == ModelIcon(provider: .other, variant: .standard))
+
+    // ModelOption and ChatModel expose the same icon
+    let option = ModelOption(model: ChatModel(backend: .antigravity, id: "gemini-4-neon"), name: "Gemini 4 Neon")
+    #expect(option.icon == ModelIcon(provider: .googleGemini, variant: .neon))
+    #expect(option.model.icon == option.icon)
 }
 
 @Test func thePickerOffersOnlyTheNewestClaudeAndOpenAIModelOfEachFamily() {

@@ -17,6 +17,9 @@ public struct ChatModel: Codable, Hashable, Sendable {
     public static let sonnet = claude(.sonnet)
     public static let opus = claude(.opus)
 
+    /// The provider logo and model-specific variant for this model (`ModelIcon`).
+    public var icon: ModelIcon { ModelIcon.icon(for: id) }
+
     /// A readable name made from the id, for a model its CLI no longer lists:
     /// `claude-sonnet-5-5` becomes "Sonnet 5.5" and `openai/gpt-5.5` "GPT-5.5".
     /// The CLI's own name (`ModelOption.name`) wins whenever it's known.
@@ -64,8 +67,8 @@ public struct ModelOption: Identifiable, Hashable, Codable, Sendable {
     public var efforts: [Effort]
 
     public var id: ChatModel { model }
-    /// An SF Symbol for the model's family (`ModelSymbol`).
-    public var symbol: String { ModelSymbol.symbol(for: model.id) }
+    /// The provider logo and model-specific variant for this model (`ModelIcon`).
+    public var icon: ModelIcon { ModelIcon.icon(for: model.id) }
 
     public init(model: ChatModel, name: String, detail: String = "", efforts: [Effort] = [.automatic]) {
         self.model = model
@@ -75,21 +78,127 @@ public struct ModelOption: Identifiable, Hashable, Codable, Sendable {
     }
 }
 
-/// No CLI says how a model should look, so the popular Claude and OpenAI families get a
-/// symbol from their id, on any backend (`openai/gpt-5.5` on OpenCode too). Others sparkle.
-public enum ModelSymbol {
-    public static func symbol(for id: String) -> String {
-        let name = (id.split(separator: "/").last.map(String.init) ?? id).lowercased()
-        if name.contains("codex") { return "chevron.left.forwardslash.chevron.right" }
-        if name.contains("-mini") || name.contains("-nano") { return "hare" }
-        if name.contains("-pro") { return "crown" }
-        if name.firstMatch(of: /^o\d/) != nil { return "lightbulb" }
-        if name.hasPrefix("gpt") { return "atom" }
-        if name.contains("haiku") { return "bolt" }
-        if name.contains("sonnet") { return "wand.and.stars" }
-        if name.contains("opus") { return "brain" }
-        if name.contains("fable") { return "book.closed" }
-        return "sparkles"
+/// The provider mark and model-specific badge for a model id, on any backend
+/// (`claude-opus-5-5`, `anthropic/claude-opus-5-5`, and `github-copilot/claude-opus-5-5`
+/// all resolve to the same icon). Pure mapping in `ChatCore`; `ModelIconView` draws it.
+public struct ModelIcon: Hashable, Sendable {
+    public enum Provider: String, CaseIterable, Hashable, Sendable {
+        case anthropic
+        case openAI
+        case googleGemini
+        case zai
+        case other
+    }
+
+    public enum Variant: String, CaseIterable, Hashable, Sendable {
+        /// Standard / everyday model: clean provider logo with no corner badge.
+        case standard
+        /// Fast / lightweight tier: Haiku, mini/nano/luna, Flash, GLM-Flash/Air.
+        case fast
+        /// Flagship / pro tier: Opus, Pro/astra, GLM-Pro/Plus.
+        case pro
+        /// Reasoning series: OpenAI o1/o3/o4.
+        case reasoning
+        /// Coding specialist: OpenAI Codex.
+        case coding
+        /// Creative writing tier: Claude Fable.
+        case creative
+        /// Gemini 4 Neon.
+        case neon
+        /// Gemini 4 Carbon.
+        case carbon
+        /// Gemini 4 Hydrogen.
+        case hydrogen
+        /// Gemini Pro Orchestrator.
+        case orchestrator
+    }
+
+    public var provider: Provider
+    public var variant: Variant
+
+    public init(provider: Provider, variant: Variant = .standard) {
+        self.provider = provider
+        self.variant = variant
+    }
+
+    public static func icon(for id: String) -> ModelIcon {
+        let lower = id.lowercased()
+        let slashParts = lower.split(separator: "/").map(String.init)
+        let modelName = slashParts.last ?? lower
+        let prefixSegments = Set(slashParts.dropLast())
+        let prefixTokens = Set(slashParts.dropLast().flatMap(Self.tokens(in:)))
+        let modelTokens = Set(Self.tokens(in: modelName))
+
+        let provider = detectProvider(modelName: modelName, modelTokens: modelTokens,
+                                      prefixSegments: prefixSegments, prefixTokens: prefixTokens)
+        let variant = detectVariant(provider: provider, modelName: modelName, modelTokens: modelTokens)
+        return ModelIcon(provider: provider, variant: variant)
+    }
+
+    private static func tokens(in text: String) -> [String] {
+        text.split { $0 == "-" || $0 == "_" || $0 == "." || $0 == " " }.map(String.init)
+    }
+
+    private static func detectProvider(modelName: String, modelTokens: Set<String>,
+                                       prefixSegments: Set<String>, prefixTokens: Set<String>) -> Provider {
+        // Identify by the model segment first, so proxies (`github-copilot/claude-opus-5-5`,
+        // `openrouter/openai/o3`, `zai-coding-plan/glm-5.3`) get the model maker's logo.
+        if modelName.hasPrefix("claude")
+            || !modelTokens.isDisjoint(with: ["claude", "opus", "sonnet", "haiku", "fable"]) {
+            return .anthropic
+        }
+        if modelName.hasPrefix("gemini") || modelTokens.contains("gemini") {
+            return .googleGemini
+        }
+        if modelName.hasPrefix("gpt") || modelName.hasPrefix("chatgpt")
+            || modelTokens.contains("codex")
+            || modelName.firstMatch(of: /^o\d+(?:\b|[-_.])/) != nil {
+            return .openAI
+        }
+        if modelName.hasPrefix("glm") || modelTokens.contains("glm") {
+            return .zai
+        }
+
+        // Fall back to the provider prefix for non-standard model ids (`anthropic/custom`, etc.).
+        if !prefixTokens.isDisjoint(with: ["anthropic", "claude"]) { return .anthropic }
+        if prefixTokens.contains("openai") { return .openAI }
+        if !prefixTokens.isDisjoint(with: ["google", "gemini"]) { return .googleGemini }
+        if prefixSegments.contains("z-ai") || !prefixTokens.isDisjoint(with: ["zai", "zhipu", "zhipuai"]) { return .zai }
+        return .other
+    }
+
+    private static func detectVariant(provider: Provider, modelName: String, modelTokens: Set<String>) -> Variant {
+        switch provider {
+        case .anthropic:
+            if modelTokens.contains("haiku") { return .fast }
+            if modelTokens.contains("opus") { return .pro }
+            if modelTokens.contains("fable") { return .creative }
+            return .standard
+
+        case .openAI:
+            if modelTokens.contains("codex") { return .coding }
+            if !modelTokens.isDisjoint(with: ["pro", "astra"]) { return .pro }
+            if !modelTokens.isDisjoint(with: ["mini", "nano", "luna"]) { return .fast }
+            if modelName.firstMatch(of: /^o\d+(?:\b|[-_.])/) != nil { return .reasoning }
+            return .standard
+
+        case .googleGemini:
+            if modelTokens.contains("orchestrator") { return .orchestrator }
+            if modelTokens.contains("neon") { return .neon }
+            if modelTokens.contains("carbon") { return .carbon }
+            if modelTokens.contains("hydrogen") { return .hydrogen }
+            if !modelTokens.isDisjoint(with: ["flash", "lite", "mini", "nano"]) { return .fast }
+            if modelTokens.contains("pro") { return .pro }
+            return .standard
+
+        case .zai:
+            if !modelTokens.isDisjoint(with: ["flash", "air", "mini", "lite"]) { return .fast }
+            if !modelTokens.isDisjoint(with: ["pro", "plus", "max"]) { return .pro }
+            return .standard
+
+        case .other:
+            return .standard
+        }
     }
 }
 

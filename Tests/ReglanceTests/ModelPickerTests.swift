@@ -119,4 +119,28 @@ struct ModelPickerTests {
         controller.hide()
         #expect(!bar.pickerIsPresented)
     }
+
+    @Test func providerLogoPathsFitInsideTheirBoundsAndBadgesResolveToDistinctSymbols() throws {
+        let bounds = CGRect(x: 0, y: 0, width: 20, height: 20)
+        for provider in ModelIcon.Provider.allCases where provider != .other {
+            let path = ProviderLogoShape(provider: provider).path(in: bounds)
+            #expect(!path.isEmpty, "Missing vector path for \(provider)")
+            let rect = path.boundingRect
+            #expect(rect.width > 12 && rect.height > 12, "Unexpectedly tiny path for \(provider): \(rect)")
+            #expect(bounds.insetBy(dx: -0.5, dy: -0.5).contains(rect), "Path overflows bounds for \(provider): \(rect)")
+        }
+
+        var seenBadges = Set<String>()
+        for variant in ModelIcon.Variant.allCases {
+            let symbol = ModelIconView.badgeSymbol(for: variant)
+            if variant == .standard {
+                #expect(symbol == nil)
+            } else {
+                let name = try #require(symbol, "Expected badge symbol for \(variant)")
+                #expect(NSImage(systemSymbolName: name, accessibilityDescription: nil) != nil,
+                        "Unknown SF Symbol \(name) for \(variant)")
+                #expect(seenBadges.insert(name).inserted, "Duplicate badge symbol \(name) for \(variant)")
+            }
+        }
+    }
 }

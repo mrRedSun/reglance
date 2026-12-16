@@ -136,9 +136,7 @@ struct ModelPickerPanel: View {
                 ForEach(library.pickerOptions(for: backend, selected: model)) { choice in
                     PickerChoice(isSelected: model == choice.model, action: { model = choice.model; onDone() }) {
                         HStack(spacing: 9) {
-                            Image(systemName: choice.symbol)
-                                .font(.system(size: 15))
-                                .frame(width: 20)
+                            ModelIconView(icon: choice.icon)
                                 .foregroundStyle(model == choice.model ? Color.accentColor : .secondary)
                             VStack(alignment: .leading, spacing: 3) {
                                 Text(choice.name).font(.system(size: 13, weight: .medium))
