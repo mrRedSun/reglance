@@ -223,6 +223,13 @@ struct WindowAndPasteTests {
             return (found?.viewController.view.frame.width ?? 0) >= SidebarLayout.minimumWidth
         }
         let sidebar = try #require(found)
+        let pane = sidebar.viewController.view
+        let library = try #require(findView(NSSegmentedControl.self, in: pane))
+        #expect(library.segmentCount == 2)
+        #expect(library.selectedSegment == 0)
+        // SwiftUI can host the sidebar search field outside the split item.
+        let search = try #require(findView(NSSearchField.self, in: root))
+        #expect(search.convert(search.bounds, to: pane).midX < pane.bounds.width)
         #expect(!sidebar.canCollapse, "The sidebar can't be hidden")
         #expect(window.tabbingMode == .disallowed, "No window tabs, so no Show Tab Bar or New Tab button")
         #expect(!sidebar.isCollapsed)

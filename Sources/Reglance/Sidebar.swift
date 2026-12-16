@@ -2,8 +2,25 @@ import AppKit
 import ChatCore
 import SwiftUI
 
-enum SidebarSelection: Hashable {
-    case chats, archive, chat(UUID)
+enum SidebarSection: String, CaseIterable {
+    case pinned = "Pinned"
+    case today = "Today"
+    case yesterday = "Yesterday"
+    case earlier = "Earlier"
+
+    static func groups(_ chats: [Chat], search: String, now: Date, calendar: Calendar) -> [Self: [Chat]] {
+        let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
+        let today = calendar.startOfDay(for: now)
+        let yesterday = calendar.date(byAdding: .day, value: -1, to: today) ?? today
+        return Dictionary(grouping: chats.lazy.filter {
+            query.isEmpty || $0.title.localizedStandardContains(query)
+        }) { chat in
+            if chat.isPinned { return .pinned }
+            if chat.updatedAt >= today { return .today }
+            if chat.updatedAt >= yesterday { return .yesterday }
+            return .earlier
+        }
+    }
 }
 
 /// The chats window's content: the library sidebar and the conversation beside it.
@@ -15,49 +32,43 @@ struct MainView: View {
     @State private var deletingChat: Chat?
     @State private var deletionError: String?
 
-    private var visibleChats: [Chat] {
-        let source = window.showsArchive ? chats.archivedChats : chats.activeChats
-        let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
-        return query.isEmpty ? source : source.filter { $0.title.localizedStandardContains(query) }
-    }
-
-    private var sidebarSelection: Binding<SidebarSelection?> {
-        Binding {
-            window.selection.map(SidebarSelection.chat) ?? (window.showsArchive ? .archive : .chats)
-        } set: { selection in
-            switch selection {
-            case .chats: window.showArchive(false)
-            case .archive: window.showArchive(true)
-            case .chat(let id): window.selection = id
-            case nil: window.selection = nil
-            }
-        }
-    }
+    @Environment(\.calendar) private var calendar
+    @State private var now = Date.now
 
     var body: some View {
         NavigationSplitView {
-            List(selection: sidebarSelection) {
-                Section("Library") {
-                    SidebarRow(title: "Chats", systemImage: "bubble.left.and.bubble.right", isDestination: true)
-                        .tag(SidebarSelection.chats)
-                    SidebarRow(title: "Archive", systemImage: "archivebox", isDestination: true)
-                        .tag(SidebarSelection.archive)
+            VStack(spacing: 0) {
+                Picker("Library", selection: Binding(get: { window.showsArchive }, set: window.showArchive)) {
+                    Text("Chats").tag(false)
+                    Text("Archive").tag(true)
                 }
-                if visibleChats.contains(where: \.isPinned) {
-                    Section("Pinned") {
-                        rows(visibleChats.filter(\.isPinned))
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+
+                let groups = SidebarSection.groups(window.showsArchive ? chats.archivedChats : chats.activeChats,
+                                                   search: search, now: now, calendar: calendar)
+                List(selection: $window.selection) {
+                    ForEach(SidebarSection.allCases, id: \.self) { section in
+                        if let items = groups[section] {
+                            Section(section.rawValue) {
+                                rows(items)
+                            }
+                        }
                     }
                 }
-                Section(window.showsArchive ? "Archived chats" : "Recent chats") {
-                    rows(visibleChats.filter { !$0.isPinned })
-                    if visibleChats.isEmpty {
-                        Text(search.isEmpty ? (window.showsArchive ? "No archived chats" : "No chats yet") : "No matching chats")
+                .listStyle(.sidebar)
+                .overlay {
+                    if groups.isEmpty {
+                        Text(search.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                             ? (window.showsArchive ? "No archived chats" : "No chats yet")
+                             : "No matching chats")
                             .foregroundStyle(.secondary)
-                            .padding(.vertical, 10)
                     }
                 }
             }
-            .listStyle(.sidebar)
+            .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged)) { _ in now = .now }
             .searchable(text: $search, placement: .sidebar, prompt: "Search chat titles")
             .toolbar(removing: .sidebarToggle)
             .alert("Couldn't Delete Chat", isPresented: Binding(
@@ -119,10 +130,8 @@ struct MainView: View {
 
     private func rows(_ items: [Chat]) -> some View {
         ForEach(items) { chat in
-            SidebarRow(title: chat.title, systemImage: chat.isPinned ? "pin.fill" : "bubble.left",
-                       updatedAt: chat.updatedAt, isReplying: chats.isStreaming(chat.id),
-                       agentPermissions: chat.isAgent ? chat.agentPermissions : nil)
-            .tag(SidebarSelection.chat(chat.id))
+            SidebarRow(chat: chat, isReplying: chats.isStreaming(chat.id), now: now)
+            .tag(chat.id)
             .contextMenu {
                 Button("Rename…", systemImage: "pencil") { renamingChat = chat }
                 Button(chat.isPinned ? "Unpin" : "Pin", systemImage: chat.isPinned ? "pin.slash" : "pin") {
@@ -139,51 +148,43 @@ struct MainView: View {
     }
 }
 
-/// One icon column, text inset and vertical padding for every sidebar destination
-/// and conversation. A pin replaces the chat icon instead of moving the title.
-struct SidebarRow: View {
-    let title: String
-    let systemImage: String
-    var updatedAt: Date? = nil
-    var isReplying = false
-    /// Set for agent chats.
-    var agentPermissions: AgentPermissions? = nil
-    var isDestination = false
-    @Environment(\.backgroundProminence) private var backgroundProminence
+private struct SidebarRow: View {
+    let chat: Chat
+    let isReplying: Bool
+    let now: Date
+    @Environment(\.calendar) private var calendar
 
-    private var iconColor: Color {
-        if backgroundProminence == .increased { return .white }
-        return isDestination ? .accentColor : .secondary
+    private var timestamp: Date.FormatStyle {
+        if calendar.isDate(chat.updatedAt, inSameDayAs: now) {
+            return .dateTime.hour().minute()
+        }
+        let date = Date.FormatStyle.dateTime.month(.abbreviated).day()
+        return calendar.isDate(chat.updatedAt, equalTo: now, toGranularity: .year) ? date : date.year()
     }
 
     var body: some View {
-        HStack(alignment: .top, spacing: 10) {
-            Image(systemName: systemImage)
-                .font(.system(size: 15))
-                .foregroundStyle(iconColor)
-                .frame(width: 20, height: 20)
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
             VStack(alignment: .leading, spacing: 4) {
-                Text(title)
-                    .font(.system(size: 14, weight: .medium))
-                    .lineLimit(updatedAt == nil ? 1 : 2)
-                if let updatedAt {
-                    HStack(spacing: 6) {
-                        if let agentPermissions { AgentModeBadge(permissions: agentPermissions, compact: true) }
-                        Text(updatedAt, format: .relative(presentation: .named))
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
+                Text(chat.title)
+                    .lineLimit(2)
+                    .fontWeight(.medium)
+                if chat.isAgent {
+                    AgentModeBadge(permissions: chat.agentPermissions, compact: true)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             if isReplying {
                 ProgressView().controlSize(.small).accessibilityLabel("Replying")
+            } else {
+                Text(chat.updatedAt, format: timestamp)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize()
             }
         }
         .padding(.vertical, 6)
-        // The list already insets rows inside the selection; with these the icon sits as
-        // far from the highlight's leading edge as from its top and bottom (about 10pt).
-        .listRowInsets(EdgeInsets(top: 4, leading: 4, bottom: 4, trailing: 4))
+        .contentShape(Rectangle())
+        .help(chat.title)
     }
 }
 

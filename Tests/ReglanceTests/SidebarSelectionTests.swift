@@ -1,35 +1,27 @@
-import AppKit
-import SwiftUI
+import ChatCore
+import Foundation
 import Testing
 @testable import Reglance
 
-@MainActor
-@Test func sidebarIconsHaveContrastOnSelectedBackgrounds() throws {
-    for isDestination in [true, false] {
-        let row = SidebarRow(title: "Archive", systemImage: "archivebox", isDestination: isDestination)
-            .frame(width: 260)
-            .foregroundStyle(.white)
-            .background(Color.blue)
-            .environment(\.backgroundProminence, .increased)
-            .environment(\.colorScheme, .light)
-        let image = try #require(ImageRenderer(content: row).cgImage)
-        let stride = image.width * 4
-        var pixels = [UInt8](repeating: 0, count: stride * image.height)
-        try pixels.withUnsafeMutableBytes { data in
-            let context = try #require(CGContext(data: data.baseAddress, width: image.width, height: image.height,
-                                                bitsPerComponent: 8, bytesPerRow: stride,
-                                                space: CGColorSpaceCreateDeviceRGB(),
-                                                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
-            context.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
-        }
-        // The icon owns the first 20pt column. The title starts at 30pt, outside
-        // this crop, so white text can't hide a blue-on-blue icon regression.
-        let whiteIconPixels = (0..<image.height).reduce(0) { count, y in
-            count + (0..<min(20, image.width)).filter { x in
-                let offset = y * stride + x * 4
-                return pixels[offset] > 220 && pixels[offset + 1] > 220 && pixels[offset + 2] > 220
-            }.count
-        }
-        #expect(whiteIconPixels > 8, "Selected sidebar icon must contrast with its blue background")
-    }
+@Test func sidebarGroupsByLocalDayAndKeepsPinnedChatsSeparate() throws {
+    var calendar = Calendar(identifier: .gregorian)
+    calendar.timeZone = try #require(TimeZone(identifier: "America/New_York"))
+    // Yesterday was only 23 hours long.
+    let now = try #require(calendar.date(from: DateComponents(year: 2026, month: 3, day: 9, hour: 12)))
+    let midnight = calendar.startOfDay(for: now)
+    let yesterday = try #require(calendar.date(byAdding: .day, value: -1, to: midnight))
+    var pinned = Chat(firstMessage: "Travel", model: .sonnet)
+    pinned.isPinned = true
+    pinned.updatedAt = now
+    var recent = Chat(firstMessage: "Travel plans", model: .sonnet)
+    recent.updatedAt = midnight
+    var previous = Chat(firstMessage: "Notes", model: .sonnet)
+    previous.updatedAt = yesterday
+    var older = Chat(firstMessage: "Packing", model: .sonnet)
+    older.updatedAt = yesterday.addingTimeInterval(-1)
+    let chats = [pinned, recent, previous, older]
+    let groups = SidebarSection.groups(chats, search: " ", now: now, calendar: calendar)
+    #expect(groups == [.pinned: [pinned], .today: [recent], .yesterday: [previous], .earlier: [older]])
+    let filtered = SidebarSection.groups(chats, search: " TRAVEL ", now: now, calendar: calendar)
+    #expect(filtered == [.pinned: [pinned], .today: [recent]])
 }
