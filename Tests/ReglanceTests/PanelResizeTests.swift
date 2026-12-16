@@ -81,12 +81,16 @@ struct PanelResizeTests {
         #expect(topStrip.minY < glassTop && glassTop < topStrip.maxY, "The top strip straddles the glass edge")
 
         let height = glass.bounds.height
+        let shown = size.shownMessagesHeight
         size.beginResize()
         size.resize(from: .topRight, by: CGSize(width: 20, height: 100))
+        // Up to 100pt taller, as far as the screen leaves room above the bar (CI's is small).
+        let growth = min(shown + 100, size.messagesHeightLimit) - shown
+        #expect(size.shownMessagesHeight == shown + growth)
         #expect(await waitUntil {
             hosting.layoutSubtreeIfNeeded()
-            return abs(glass.bounds.width - 740) < 1 && abs(glass.bounds.height - (height + 100)) < 1
-        }, "The glass follows the drag: \(glass.bounds.size)")
+            return abs(glass.bounds.width - 740) < 1 && abs(glass.bounds.height - (height + growth)) < 1
+        }, "The glass follows the drag: \(glass.bounds.size), \(growth)pt taller")
         #expect(!controller.panel.ignoresMouseEvents, "The panel keeps the mouse while the pointer runs ahead")
 
         controller.hide()
