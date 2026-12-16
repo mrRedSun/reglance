@@ -141,7 +141,29 @@ private func consume(_ lines: [String], into parser: inout AntigravityStreamPars
         .tool(name: "Edit", detail: "/tmp/e.swift"),
         .tool(name: "grep_search", detail: "Antigravity"),
         .tool(name: "list_dir", detail: "/tmp"),
-        .tool(name: "invoke_subagent", detail: "Researcher"),
+        .tool(name: "Agent", detail: "Researcher"),
+    ])
+}
+
+@Test func agyMapsSubagentsToImageAndAgentSteps() {
+    var parser = AntigravityStreamParser(isAgent: true)
+    let events = consume([
+        #"{"method":"session/update","params":{"update":{"sessionUpdate":"tool_call","toolCallId":"1","name":"invoke_subagent","args":{"TypeName":"image-generator","Role":"Image Editor","Prompt":"Edit the uploaded photo at /Users/a/.gemini/brain/s/.user_uploaded/uploaded_media_1.png so that the dog looks happier. Keep lighting natural."}}}}"#,
+        #"{"method":"session/update","params":{"update":{"sessionUpdate":"tool_call","toolCallId":"2","name":"invoke_subagent","args":{"TypeName":"image-generator","Role":"Image Editor"}}}}"#,
+        #"{"method":"session/update","params":{"update":{"sessionUpdate":"tool_call","toolCallId":"3","name":"invoke_subagent","args":{"TypeName":"image-generator"}}}}"#,
+        #"{"method":"session/update","params":{"update":{"sessionUpdate":"tool_call","toolCallId":"4","name":"invoke_subagent","args":{"TypeName":"self","Role":"Image Upscaler","Prompt":"Upscale the dog photo"}}}}"#,
+        #"{"method":"session/update","params":{"update":{"sessionUpdate":"tool_call","toolCallId":"5","name":"invoke_subagent","args":{"TypeName":"research","Role":"Codebase Researcher","Prompt":"Find markdown parser"}}}}"#,
+        #"{"method":"session/update","params":{"update":{"sessionUpdate":"tool_call","toolCallId":"6","name":"invoke_subagent","args":{"TypeName":"research","Prompt":"Search for all tests\nIgnore fixtures"}}}}"#,
+    ], into: &parser)
+
+    #expect(parser.violation == nil)
+    #expect(events == [
+        .tool(name: "Image", detail: "Edit the uploaded photo at /Users/a/.gemini/brain/s/.user_uploaded/uploaded_media_1.png so that the dog looks happier."),
+        .tool(name: "Image", detail: "Editing image"),
+        .tool(name: "Image", detail: "Generating image"),
+        .tool(name: "Image", detail: "Upscale the dog photo"),
+        .tool(name: "Agent", detail: "Codebase Researcher"),
+        .tool(name: "Agent", detail: "Search for all tests"),
     ])
 }
 

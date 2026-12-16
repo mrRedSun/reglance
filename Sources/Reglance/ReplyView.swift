@@ -112,11 +112,35 @@ struct MessageView: View {
         var regenerate: Bool
     }
 
+    enum Activity: Equatable {
+        case none
+        /// Shown above the reply before any text has arrived.
+        case header(String)
+        /// Shown at the end of a streaming reply once text has started, until the turn finishes.
+        case footer(String?)
+
+        var headerLabel: String? {
+            if case .header(let label) = self { label } else { nil }
+        }
+    }
+
     /// The buttons under a finished reply. Copy needs text; Regenerate is for the last reply,
     /// including one that failed before any text arrived.
     static func actions(for message: Message, isStreaming: Bool, isLast: Bool, canRegenerate: Bool) -> Actions {
         guard !isStreaming else { return Actions(copy: false, regenerate: false) }
         return Actions(copy: !message.text.isEmpty, regenerate: isLast && canRegenerate)
+    }
+
+    /// Where live streaming progress shows: in the status row before text starts, then at the
+    /// end of the reply so pauses (background subagents, reasoning, later tools) stay visibly active.
+    static func activity(for message: Message, isStreaming: Bool) -> Activity {
+        guard isStreaming else { return .none }
+        let steps = message.toolSteps ?? []
+        let running = steps.last.flatMap { $0.textOffset == message.text.utf8.count ? $0 : nil }
+        if message.text.isEmpty {
+            return .header(running?.liveLabel ?? "Thinking…")
+        }
+        return .footer(running?.liveLabel)
     }
 
     var body: some View {
@@ -151,11 +175,18 @@ struct MessageView: View {
             }
             .frame(maxWidth: .infinity, alignment: .trailing)
         case .assistant:
+            let activity = Self.activity(for: message, isStreaming: isStreaming)
             VStack(alignment: .leading, spacing: 8) {
-                StatusRow(message: message, isStreaming: isStreaming)
+                StatusRow(message: message, headerActivity: activity.headerLabel)
 
                 if !message.text.isEmpty {
                     ReplyBody(text: message.text, isStreaming: isStreaming)
+                }
+                if case .footer(let label) = activity {
+                    StreamingFooter(label: label)
+                        .transition(reduceMotion ? .opacity : .opacity
+                            .combined(with: .scale(scale: 0.75, anchor: .leading))
+                            .combined(with: .blur))
                 }
                 if let error = message.error {
                     Label(error, systemImage: error == "Stopped" ? "stop.circle" : "exclamationmark.triangle")
@@ -198,15 +229,15 @@ struct MessageView: View {
 /// lists the steps and any thinking text.
 private struct StatusRow: View {
     let message: Message
-    let isStreaming: Bool
+    let headerActivity: String?
     @State private var expanded = false
 
     var body: some View {
         let steps = message.toolSteps ?? []
-        if isStreaming, let live = liveText(steps) {
+        if let live = headerActivity {
             HStack(spacing: 7) {
                 PulseDot()
-                ShimmerText(text: live).lineLimit(1)
+                ShimmerText(text: live).lineLimit(1).truncationMode(.middle)
             }
             .font(.system(size: 13))
         } else if let duration = message.thinkingDuration {
@@ -259,14 +290,6 @@ private struct StatusRow: View {
         }
     }
 
-    /// A step is running while no text has followed it yet.
-    private func liveText(_ steps: [ToolStep]) -> String? {
-        if let step = steps.last, step.textOffset == message.text.utf8.count {
-            return step.liveLabel
-        }
-        return message.text.isEmpty ? "Thinking…" : nil
-    }
-
     private func summary(_ steps: [ToolStep], seconds: Int) -> String {
         let searches = steps.filter(\.isSearch).count
         let pages = steps.filter(\.isFetch).count
@@ -288,9 +311,42 @@ private struct StatusRow: View {
     }
 }
 
+/// Subtle activity indicator at the end of a streaming reply once text has started, so a
+/// pause (background image generation, reasoning, later tools) never looks finished.
+private struct StreamingFooter: View {
+    let label: String?
+    @State private var appeared = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        HStack(spacing: 7) {
+            PulseDot()
+            if let label {
+                ShimmerText(text: label)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.9, anchor: .leading)))
+            }
+        }
+        .font(.system(size: 13))
+        .frame(minHeight: 16, alignment: .leading)
+        .opacity(appeared ? 1 : 0)
+        .scaleEffect(!reduceMotion && !appeared ? 0.75 : 1, anchor: .leading)
+        .blur(radius: !reduceMotion && !appeared ? 4 : 0)
+        .accessibilityLabel(label ?? "Working")
+        .animation(reduceMotion ? .easeOut(duration: 0.12) : .spring(response: 0.35, dampingFraction: 0.78), value: label)
+        .onAppear {
+            withAnimation(reduceMotion ? .easeOut(duration: 0.12) : BloomMotion.animation) {
+                appeared = true
+            }
+        }
+    }
+}
+
 extension ToolStep {
     var isSearch: Bool { name == "WebSearch" }
     var isFetch: Bool { name == "WebFetch" }
+    var isImage: Bool { name == "Image" }
     /// Agent tools that name a file show just its name.
     private var shortDetail: String {
         detail.hasPrefix("/") ? URL(filePath: detail).lastPathComponent : detail
@@ -299,6 +355,7 @@ extension ToolStep {
     var label: String {
         if isSearch { return detail.isEmpty ? "Searched the web" : detail }
         if isFetch { return host }
+        if isImage { return detail.isEmpty ? "Generated image" : detail }
         return detail.isEmpty ? name : "\(name) \(shortDetail)"
     }
     /// The running step, e.g. "Searching "…"", "Reading example.com", "Bash git status".
@@ -306,6 +363,7 @@ extension ToolStep {
     var liveLabel: String {
         if isSearch { return detail.isEmpty ? "Searching the web" : "Searching \u{201C}\(detail)\u{201D}" }
         if isFetch { return "Reading \(host)" }
+        if isImage { return detail.isEmpty ? "Generating image" : detail }
         return label
     }
     var symbol: String {
@@ -314,6 +372,8 @@ extension ToolStep {
         case "WebFetch": "globe"
         case "Bash": "terminal"
         case "Edit", "Write", "MultiEdit", "NotebookEdit": "pencil"
+        case "Image": "photo"
+        case "Agent": "person.2"
         default: "wrench.and.screwdriver"
         }
     }
@@ -326,15 +386,16 @@ extension ToolStep {
 
 struct PulseDot: View {
     @State private var small = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         Circle()
             .fill(Color.accentColor)
             .frame(width: 8, height: 8)
             .shadow(color: Color.accentColor, radius: 5)
-            .scaleEffect(small ? 0.6 : 1)
+            .scaleEffect(!reduceMotion && small ? 0.6 : 1)
             .opacity(small ? 0.5 : 1)
-            .animation(.easeInOut(duration: 0.55).repeatForever(autoreverses: true), value: small)
+            .animation(.easeInOut(duration: reduceMotion ? 1.1 : 0.55).repeatForever(autoreverses: true), value: small)
             .onAppear { small = true }
     }
 }

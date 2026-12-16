@@ -37,6 +37,8 @@ private struct SegmentView: View, Equatable {
         switch segment {
         case .markdown(let text):
             MarkdownText(text, textSize: textSize, lineSpacing: conversationLineSpacing(textSize))
+        case .image(let alt, let url):
+            ReplyImageView(alt: alt, url: url, textSize: textSize)
         case .chart(let spec):
             ChartCard(spec: spec)
         case .html(let source):
@@ -45,6 +47,157 @@ private struct SegmentView: View, Equatable {
             DocumentCard(title: title, text: body)
         case .pending(let kind):
             PlaceholderCard(kind: kind)
+        }
+    }
+}
+
+// MARK: - Inline local images
+
+/// Loads and caches local reply images decoded with `NSImage`, keyed by path, size and
+/// modification time so overwritten files refresh automatically.
+enum ReplyImageStore {
+    private static let cache = NSCache<NSString, NSImage>()
+
+    static func cacheKey(for url: URL) -> String? {
+        guard url.isFileURL,
+              let attributes = try? FileManager.default.attributesOfItem(atPath: url.path) else { return nil }
+        let size = (attributes[.size] as? NSNumber)?.int64Value ?? 0
+        let modified = (attributes[.modificationDate] as? Date)?.timeIntervalSinceReferenceDate ?? 0
+        return "\(url.path)-\(size)-\(modified)"
+    }
+
+    static func cachedImage(for key: String) -> NSImage? {
+        cache.object(forKey: key as NSString)
+    }
+
+    static func decode(url: URL) -> NSImage? {
+        guard url.isFileURL, let data = try? Data(contentsOf: url) else { return nil }
+        return decode(data: data)
+    }
+
+    static func decode(data: Data) -> NSImage? {
+        guard let image = NSImage(data: data),
+              image.isValid,
+              !image.representations.isEmpty,
+              image.size.width > 0,
+              image.size.height > 0 else { return nil }
+        return image
+    }
+
+    static func load(url: URL, key: String) async -> NSImage? {
+        if let cached = cache.object(forKey: key as NSString) { return cached }
+        let data = await Task.detached(priority: .userInitiated) {
+            try? Data(contentsOf: url)
+        }.value
+        guard let data, let image = decode(data: data) else { return nil }
+        cache.setObject(image, forKey: key as NSString)
+        return image
+    }
+}
+
+/// Renders a local markdown image inline: aspect-fitted to the reply width up to `maxHeight`,
+/// rounded concentrically with the composer, clickable to open in the default app, and
+/// falling back to the alt text when the file is missing or unreadable.
+struct ReplyImageView: View {
+    let alt: String
+    let url: URL
+    let textSize: CGFloat
+
+    @State private var loadedImage: NSImage?
+    @State private var failed = false
+
+    /// Caps tall images so they don't dominate the reply panel (matches `HTMLCard.maxHeight`).
+    nonisolated static let maxHeight: CGFloat = 320
+    /// Concentric with `ComposerShape.cornerRadius` (28pt) and card chrome.
+    static let cornerRadius: CGFloat = ComposerShape.cornerRadius / 2
+
+    /// Aspect-preserving display size within `maxWidth × maxHeight`, without upscaling small images.
+    nonisolated static func fittedSize(for imageSize: CGSize, maxWidth: CGFloat, maxHeight: CGFloat = maxHeight) -> CGSize {
+        guard imageSize.width > 0, imageSize.height > 0, maxWidth > 0, maxHeight > 0 else { return .zero }
+        let widthScale = maxWidth / imageSize.width
+        let heightScale = maxHeight / imageSize.height
+        let scale = min(1, widthScale, heightScale)
+        if scale == 1 { return imageSize }
+        if widthScale <= heightScale {
+            return CGSize(width: maxWidth, height: min(maxHeight, (imageSize.height * maxWidth) / imageSize.width))
+        }
+        return CGSize(width: min(maxWidth, (imageSize.width * maxHeight) / imageSize.height), height: maxHeight)
+    }
+
+    var body: some View {
+        let key = ReplyImageStore.cacheKey(for: url)
+        let displayImage = loadedImage ?? key.flatMap(ReplyImageStore.cachedImage(for:))
+        Group {
+            if let image = displayImage {
+                imageButton(image)
+            } else if key == nil || failed {
+                if !alt.isEmpty {
+                    Text(alt)
+                        .font(.system(size: textSize))
+                        .lineSpacing(conversationLineSpacing(textSize))
+                        .textSelection(.enabled)
+                }
+            }
+        }
+        .task(id: key) {
+            guard let key else {
+                loadedImage = nil
+                failed = true
+                return
+            }
+            if let cached = ReplyImageStore.cachedImage(for: key) {
+                loadedImage = cached
+                failed = false
+                return
+            }
+            failed = false
+            let decoded = await ReplyImageStore.load(url: url, key: key)
+            loadedImage = decoded
+            failed = decoded == nil
+        }
+    }
+
+    private func imageButton(_ image: NSImage) -> some View {
+        let shape = RoundedRectangle(cornerRadius: Self.cornerRadius, style: .continuous)
+        let label = alt.isEmpty ? url.lastPathComponent : alt
+        return Button {
+            NSWorkspace.shared.open(url)
+        } label: {
+            FittedImageLayout(imageSize: image.size, maxHeight: Self.maxHeight) {
+                Image(nsImage: image)
+                    .resizable()
+                    .clipShape(shape)
+                    .overlay(shape.strokeBorder(.primary.opacity(0.1), lineWidth: 0.5))
+            }
+        }
+        .buttonStyle(.plain)
+        .pointerStyle(.link)
+        .accessibilityLabel(label)
+        .accessibilityAddTraits(.isImage)
+        .help(label)
+        .contextMenu {
+            Button("Open") { NSWorkspace.shared.open(url) }
+            Button("Copy Image") { _ = CopyButton.write([image]) }
+            Button("Reveal in Finder") { NSWorkspace.shared.activateFileViewerSelecting([url]) }
+        }
+    }
+}
+
+/// Sizes an image to its exact `ReplyImageView.fittedSize`, so the clip shape and border
+/// always hug the image without letterboxing or upscaling.
+private struct FittedImageLayout: Layout {
+    let imageSize: CGSize
+    let maxHeight: CGFloat
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let maxWidth = proposal.width ?? imageSize.width
+        return ReplyImageView.fittedSize(for: imageSize, maxWidth: maxWidth, maxHeight: maxHeight)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let childProposal = ProposedViewSize(bounds.size)
+        for subview in subviews {
+            subview.place(at: bounds.origin, proposal: childProposal)
         }
     }
 }

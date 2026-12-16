@@ -22,4 +22,21 @@ struct ToolStepLabelTests {
         #expect(step.liveLabel == "Reading swift.org")
         #expect(step.label == "swift.org")
     }
+
+    @Test func imageAndAgentStepsHaveClearLabelsAndSymbols() {
+        let codexImage = ToolStep(name: "Image", detail: "")
+        #expect(codexImage.liveLabel == "Generating image")
+        #expect(codexImage.label == "Generated image")
+        #expect(codexImage.symbol == "photo")
+
+        let agyImage = ToolStep(name: "Image", detail: "Editing image")
+        #expect(agyImage.liveLabel == "Editing image")
+        #expect(agyImage.label == "Editing image")
+        #expect(agyImage.symbol == "photo")
+
+        let agent = ToolStep(name: "Agent", detail: "Researcher")
+        #expect(agent.liveLabel == "Agent Researcher")
+        #expect(agent.label == "Agent Researcher")
+        #expect(agent.symbol == "person.2")
+    }
 }

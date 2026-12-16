@@ -422,6 +422,24 @@ struct AntigravityStreamParser {
         func firstLine(_ text: String) -> String {
             text.split(whereSeparator: \.isNewline).first.map(String.init) ?? ""
         }
+        func firstSentence(_ text: String) -> String {
+            let line = text.split(whereSeparator: \.isNewline)
+                .map { $0.trimmingCharacters(in: .whitespaces) }
+                .first { !$0.isEmpty } ?? ""
+            guard !line.isEmpty else { return "" }
+            var index = line.startIndex
+            while index < line.endIndex {
+                let char = line[index]
+                if char == "." || char == "!" || char == "?" {
+                    let next = line.index(after: index)
+                    if next == line.endIndex || line[next].isWhitespace {
+                        return String(line[...index])
+                    }
+                }
+                index = line.index(after: index)
+            }
+            return line
+        }
         switch name {
         case "search_web":
             return .tool(name: "WebSearch", detail: value(["query", "Query"]))
@@ -433,6 +451,16 @@ struct AntigravityStreamParser {
             return .tool(name: "Read", detail: value(["Path", "AbsolutePath", "path", "TargetFile"]))
         case "write_to_file", "write_file", "edit_file", "replace_file_content", "multi_replace_file_content":
             return .tool(name: "Edit", detail: value(["TargetFile", "Path", "AbsolutePath", "path"]))
+        case "invoke_subagent":
+            let typeName = value(["TypeName", "typeName"])
+            let role = value(["Role", "role"])
+            let prompt = value(["Prompt", "prompt"])
+            if typeName.lowercased() == "image-generator" || role.localizedCaseInsensitiveContains("image") {
+                let description = firstSentence(prompt)
+                let fallback = role.localizedCaseInsensitiveContains("edit") ? "Editing image" : "Generating image"
+                return .tool(name: "Image", detail: description.isEmpty ? fallback : description)
+            }
+            return .tool(name: "Agent", detail: firstLine(role.isEmpty ? prompt : role))
         default:
             let detail = firstLine(value([
                 "Query", "query", "Pattern", "pattern", "Path", "DirectoryPath", "SearchPath",

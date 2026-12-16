@@ -34,17 +34,83 @@ struct MarkdownText: NSViewRepresentable {
         return CGSize(width: proposal.width ?? ceil(used.width), height: ceil(used.height))
     }
 
-    /// Inline Markdown (bold, italics, code, links) as SwiftUI shows it. Links other than
-    /// web and mail are dropped, keeping their text.
+    /// Inline Markdown (bold, italics, code, links) as SwiftUI shows it. Web, mail and
+    /// local file links stay clickable; remote http(s) images become clickable links rather
+    /// than loading over the network; other schemes are dropped, keeping their text.
     static func inline(_ text: String) -> AttributedString {
+        let prepared = linkifyUntitledRemoteImages(in: text)
         let options = AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
-        var result = (try? AttributedString(markdown: text, options: options)) ?? AttributedString(text)
+        var result = (try? AttributedString(markdown: prepared, options: options)) ?? AttributedString(text)
         for run in result.runs {
-            if let link = run.link, !["http", "https", "mailto"].contains(link.scheme?.lowercased() ?? "") {
-                result[run.range].link = nil
+            if let link = run.link {
+                if !isAllowedLink(link) { result[run.range].link = nil }
+            } else if let imageURL = run.imageURL, isWebURL(imageURL) {
+                result[run.range].link = imageURL
             }
+            if run.imageURL != nil { result[run.range].imageURL = nil }
         }
         return result
+    }
+
+    static func isAllowedLink(_ url: URL) -> Bool {
+        switch url.scheme?.lowercased() {
+        case "http", "https", "mailto":
+            true
+        case "file":
+            (url.host == nil || url.host?.isEmpty == true || url.host?.lowercased() == "localhost")
+                && !url.path.isEmpty
+        default:
+            false
+        }
+    }
+
+    private static func isWebURL(_ url: URL) -> Bool {
+        ["http", "https"].contains(url.scheme?.lowercased() ?? "")
+    }
+
+    /// `AttributedString(markdown:)` drops `![](url)` completely when alt text is empty.
+    /// Convert empty-alt remote images outside inline code spans into `[url](url)` so they stay links.
+    private static func linkifyUntitledRemoteImages(in text: String) -> String {
+        guard text.contains("![](") else { return text }
+        var output = ""
+        var index = text.startIndex
+        while index < text.endIndex {
+            if text[index] == "`" {
+                let start = index
+                while index < text.endIndex, text[index] == "`" { index = text.index(after: index) }
+                let count = text.distance(from: start, to: index)
+                var scan = index
+                var closed = false
+                while scan < text.endIndex {
+                    if text[scan] == "`" {
+                        let runStart = scan
+                        while scan < text.endIndex, text[scan] == "`" { scan = text.index(after: scan) }
+                        if text.distance(from: runStart, to: scan) == count {
+                            output.append(contentsOf: text[start..<scan])
+                            index = scan
+                            closed = true
+                            break
+                        }
+                    } else {
+                        scan = text.index(after: scan)
+                    }
+                }
+                if !closed {
+                    output.append(contentsOf: text[start...])
+                    break
+                }
+                continue
+            }
+            if text[index...].hasPrefix("![]("),
+               let match = text[index...].prefixMatch(of: /!\[\]\((https?:\/\/[^\s)]+)\)/) {
+                output.append("[\(match.1)](\(match.1))")
+                index = match.range.upperBound
+                continue
+            }
+            output.append(text[index])
+            index = text.index(after: index)
+        }
+        return output
     }
 }
 

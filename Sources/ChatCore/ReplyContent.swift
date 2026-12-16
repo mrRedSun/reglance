@@ -1,22 +1,29 @@
 import Foundation
 
-/// A reply split into markdown and widget blocks (design/widgets.md).
+/// A reply split into markdown, inline local images, and widget blocks (design/widgets.md).
 public enum ReplySegment: Equatable, Sendable {
     public enum WidgetKind: String, CaseIterable, Sendable {
         case chart, html, document
     }
 
     case markdown(String)
+    case image(alt: String, url: URL)
     case chart(ChartSpec)
     case html(String)
     case document(title: String, body: String)
     /// A widget whose closing fence hasn't streamed in yet.
     case pending(WidgetKind)
 
-    /// Splits `text` at ```chart / ```html / ```document fences. Other fenced code stays in
-    /// the markdown, and fences inside it are ignored. A widget that fails to parse becomes
-    /// a plain code block. While `streaming`, an unfinished last line that starts a fence is
-    /// held back so a half-typed "```cha" doesn't flash as a code block.
+    /// File extensions rendered inline when a markdown image points to a local file.
+    public static let supportedImageExtensions: Set<String> = [
+        "png", "jpg", "jpeg", "gif", "heic", "webp", "tiff", "tif",
+    ]
+
+    /// Splits `text` at ```chart / ```html / ```document fences and local markdown images.
+    /// Other fenced code stays in the markdown, and fences or image syntax inside code are
+    /// ignored. A widget that fails to parse becomes a plain code block. While `streaming`,
+    /// an unfinished last line that starts a fence or an unclosed `![...` image is held back
+    /// so half-typed syntax doesn't flash.
     public static func split(_ text: String, streaming: Bool = false) -> [ReplySegment] {
         var segments: [ReplySegment] = []
         var markdown: [Substring] = []
@@ -31,12 +38,14 @@ public enum ReplySegment: Equatable, Sendable {
         }
 
         var lines = text.split(separator: "\n", omittingEmptySubsequences: false)
+        var trailingFenceHeldBack = false
         if streaming, let last = lines.last, !text.hasSuffix("\n"),
            last.trimmingCharacters(in: .whitespaces).hasPrefix("```") {
             lines.removeLast()
+            trailingFenceHeldBack = true
         }
 
-        for line in lines {
+        for (lineIndex, line) in lines.enumerated() {
             let trimmed = line.trimmingCharacters(in: .whitespaces)
             let ticks = trimmed.prefix(while: { $0 == "`" }).count
 
@@ -68,7 +77,22 @@ public enum ReplySegment: Equatable, Sendable {
                 }
                 continue
             }
-            markdown.append(line)
+
+            let isTrailingStreamLine = streaming && !trailingFenceHeldBack && !text.hasSuffix("\n") && lineIndex == lines.count - 1
+            let scanned = scanImages(in: line, holdBackUnclosed: isTrailingStreamLine)
+            if !scanned.changed {
+                markdown.append(line)
+            } else {
+                for part in scanned.parts {
+                    switch part {
+                    case .text(let slice):
+                        markdown.append(slice)
+                    case .image(let alt, let url):
+                        flushMarkdown()
+                        segments.append(.image(alt: alt, url: url))
+                    }
+                }
+            }
         }
 
         if let open = fence, let widget = open.widget {
@@ -79,6 +103,264 @@ public enum ReplySegment: Equatable, Sendable {
             flushMarkdown()
         }
         return segments
+    }
+
+    /// Resolves a markdown image destination to a local file URL when it's an absolute path
+    /// or a local `file://` URL with a supported image extension; nil for remote or other targets.
+    public static func localImageURL(from rawDestination: String) -> URL? {
+        var dest = rawDestination.trimmingCharacters(in: .whitespaces)
+        guard !dest.isEmpty else { return nil }
+        if dest.hasPrefix("<") {
+            guard let close = dest.firstIndex(of: ">") else { return nil }
+            dest = String(dest[dest.index(after: dest.startIndex)..<close])
+        } else {
+            dest = stripOptionalTitle(from: dest)
+        }
+        dest = dest.trimmingCharacters(in: .whitespaces)
+        guard !dest.isEmpty else { return nil }
+
+        let url: URL
+        if dest.lowercased().hasPrefix("file://") {
+            guard let parsed = URL(string: dest) ?? URL(string: dest.replacingOccurrences(of: " ", with: "%20")),
+                  parsed.isFileURL,
+                  parsed.host == nil || parsed.host?.isEmpty == true || parsed.host?.lowercased() == "localhost",
+                  !parsed.path.isEmpty else { return nil }
+            url = URL(filePath: parsed.path)
+        } else if dest.hasPrefix("/") {
+            url = URL(filePath: dest)
+        } else {
+            return nil
+        }
+        guard supportedImageExtensions.contains(url.pathExtension.lowercased()) else { return nil }
+        return url
+    }
+
+    private enum LinePart {
+        case text(Substring)
+        case image(alt: String, url: URL)
+    }
+
+    private static func scanImages(in line: Substring, holdBackUnclosed: Bool) -> (parts: [LinePart], changed: Bool) {
+        var parts: [LinePart] = []
+        var changed = false
+        var textStart = line.startIndex
+        var index = line.startIndex
+        var hadImageBefore = false
+
+        func emitText(upTo end: Substring.Index, trimTrailing: Bool, trimLeading: Bool) {
+            var slice = line[textStart..<end]
+            if trimLeading { slice = slice.drop(while: { $0 == " " || $0 == "\t" }) }
+            if trimTrailing {
+                while let last = slice.last, last == " " || last == "\t" { slice = slice.dropLast() }
+            }
+            if !slice.isEmpty { parts.append(.text(slice)) }
+        }
+
+        while index < line.endIndex {
+            if line[index] == "`" {
+                let tickStart = index
+                while index < line.endIndex, line[index] == "`" { index = line.index(after: index) }
+                let count = line.distance(from: tickStart, to: index)
+                index = findClosingBackticks(in: line, from: index, count: count) ?? line.endIndex
+                continue
+            }
+            if line[index] == "\\" {
+                let next = line.index(after: index)
+                index = next < line.endIndex ? line.index(after: next) : next
+                continue
+            }
+
+            let isLinkedStart = line[index] == "["
+                && line.index(after: index) < line.endIndex
+                && line[line.index(after: index)] == "!"
+                && line.index(index, offsetBy: 2, limitedBy: line.endIndex).map({ $0 < line.endIndex && line[$0] == "[" }) == true
+            let isImageStart = line[index] == "!"
+                && line.index(after: index) < line.endIndex
+                && line[line.index(after: index)] == "["
+
+            guard isLinkedStart || isImageStart else {
+                index = line.index(after: index)
+                continue
+            }
+
+            let matchStart = index
+            let bangIndex = isLinkedStart ? line.index(after: index) : index
+            let altStart = line.index(bangIndex, offsetBy: 2)
+
+            guard let altEnd = findClosingBracket(in: line, from: altStart) else {
+                if holdBackUnclosed {
+                    changed = true
+                    emitText(upTo: matchStart, trimTrailing: true, trimLeading: hadImageBefore)
+                    return (parts, changed)
+                }
+                index = line.index(after: index)
+                continue
+            }
+
+            let afterBracket = line.index(after: altEnd)
+            if afterBracket == line.endIndex {
+                if holdBackUnclosed {
+                    changed = true
+                    emitText(upTo: matchStart, trimTrailing: true, trimLeading: hadImageBefore)
+                    return (parts, changed)
+                }
+                index = afterBracket
+                continue
+            }
+
+            guard line[afterBracket] == "(" else {
+                index = line.index(after: index)
+                continue
+            }
+
+            let destStart = line.index(after: afterBracket)
+            guard let destEnd = findClosingParen(in: line, from: destStart) else {
+                if holdBackUnclosed {
+                    changed = true
+                    emitText(upTo: matchStart, trimTrailing: true, trimLeading: hadImageBefore)
+                    return (parts, changed)
+                }
+                index = line.index(after: index)
+                continue
+            }
+
+            let rawAlt = String(line[altStart..<altEnd])
+            let rawDest = String(line[destStart..<destEnd])
+            var matchEnd = line.index(after: destEnd)
+
+            if isLinkedStart {
+                if matchEnd < line.endIndex, line[matchEnd] == "]" {
+                    let afterOuter = line.index(after: matchEnd)
+                    if afterOuter < line.endIndex, line[afterOuter] == "(",
+                       let outerEnd = findClosingParen(in: line, from: line.index(after: afterOuter)) {
+                        matchEnd = line.index(after: outerEnd)
+                    } else if holdBackUnclosed, afterOuter == line.endIndex
+                                || (afterOuter < line.endIndex && line[afterOuter] == "(") {
+                        changed = true
+                        emitText(upTo: matchStart, trimTrailing: true, trimLeading: hadImageBefore)
+                        return (parts, changed)
+                    } else {
+                        index = bangIndex
+                        continue
+                    }
+                } else if holdBackUnclosed, matchEnd == line.endIndex {
+                    changed = true
+                    emitText(upTo: matchStart, trimTrailing: true, trimLeading: hadImageBefore)
+                    return (parts, changed)
+                } else {
+                    index = bangIndex
+                    continue
+                }
+            }
+
+            if let url = localImageURL(from: rawDest) {
+                changed = true
+                emitText(upTo: matchStart, trimTrailing: true, trimLeading: hadImageBefore)
+                parts.append(.image(alt: unescapeAlt(rawAlt), url: url))
+                textStart = matchEnd
+                hadImageBefore = true
+            }
+            index = matchEnd
+        }
+
+        if changed {
+            emitText(upTo: line.endIndex, trimTrailing: false, trimLeading: hadImageBefore)
+        }
+        return (parts, changed)
+    }
+
+    private static func findClosingBackticks(in line: Substring, from start: Substring.Index, count: Int) -> Substring.Index? {
+        var index = start
+        while index < line.endIndex {
+            if line[index] == "`" {
+                let runStart = index
+                while index < line.endIndex, line[index] == "`" { index = line.index(after: index) }
+                if line.distance(from: runStart, to: index) == count { return index }
+            } else {
+                index = line.index(after: index)
+            }
+        }
+        return nil
+    }
+
+    private static func findClosingBracket(in line: Substring, from start: Substring.Index) -> Substring.Index? {
+        var index = start
+        var depth = 0
+        while index < line.endIndex {
+            let char = line[index]
+            if char == "\\" {
+                let next = line.index(after: index)
+                index = next < line.endIndex ? line.index(after: next) : next
+                continue
+            }
+            if char == "[" { depth += 1 }
+            else if char == "]" {
+                if depth == 0 { return index }
+                depth -= 1
+            }
+            index = line.index(after: index)
+        }
+        return nil
+    }
+
+    private static func findClosingParen(in line: Substring, from start: Substring.Index) -> Substring.Index? {
+        var index = start
+        while index < line.endIndex, line[index] == " " || line[index] == "\t" {
+            index = line.index(after: index)
+        }
+        if index < line.endIndex, line[index] == "<" {
+            index = line.index(after: index)
+            var foundAngle = false
+            while index < line.endIndex {
+                if line[index] == "\\" {
+                    let next = line.index(after: index)
+                    index = next < line.endIndex ? line.index(after: next) : next
+                    continue
+                }
+                if line[index] == ">" {
+                    foundAngle = true
+                    index = line.index(after: index)
+                    break
+                }
+                index = line.index(after: index)
+            }
+            guard foundAngle else { return nil }
+        }
+        var depth = 0
+        var quote: Character?
+        while index < line.endIndex {
+            let char = line[index]
+            if char == "\\" {
+                let next = line.index(after: index)
+                index = next < line.endIndex ? line.index(after: next) : next
+                continue
+            }
+            if let openQuote = quote {
+                if char == openQuote { quote = nil }
+            } else if char == "\"" || char == "'" {
+                if index > start, line[line.index(before: index)].isWhitespace { quote = char }
+            } else if char == "(" {
+                depth += 1
+            } else if char == ")" {
+                if depth == 0 { return index }
+                depth -= 1
+            }
+            index = line.index(after: index)
+        }
+        return nil
+    }
+
+    private static func stripOptionalTitle(from dest: String) -> String {
+        guard let quote = dest.last, quote == "\"" || quote == "'" else { return dest }
+        let withoutClosing = dest.dropLast()
+        guard let open = withoutClosing.lastIndex(of: quote),
+              open > withoutClosing.startIndex,
+              withoutClosing[withoutClosing.index(before: open)].isWhitespace else { return dest }
+        return String(withoutClosing[..<open]).trimmingCharacters(in: .whitespaces)
+    }
+
+    private static func unescapeAlt(_ alt: String) -> String {
+        alt.replacingOccurrences(of: #"\]"#, with: "]").replacingOccurrences(of: #"\["#, with: "[")
     }
 
     private static func codeBlock(_ kind: WidgetKind, _ body: String) -> ReplySegment {

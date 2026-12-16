@@ -76,3 +76,87 @@ private let chartJSON = #"{"type":"bar","title":"Weight (kg)","y_label":"kg","da
 @Test func documentWithoutTitleLine() {
     #expect(ReplySegment.split("```document\n# Notes\n```") == [.document(title: "Document", body: "# Notes")])
 }
+
+// MARK: - Local markdown images
+
+@Test func splitsLocalMarkdownImages() {
+    let text = """
+    Here is the edited image:
+
+    ![Blue square with yellow star](/Users/alice/.gemini/antigravity-cli/brain/s/blue_square.jpg)
+
+    Saved to:
+    - [blue_square.jpg](file:///tmp/x/blue_square.jpg) (workspace copy)
+    """
+    #expect(ReplySegment.split(text) == [
+        .markdown("Here is the edited image:\n"),
+        .image(alt: "Blue square with yellow star",
+               url: URL(filePath: "/Users/alice/.gemini/antigravity-cli/brain/s/blue_square.jpg")),
+        .markdown("\nSaved to:\n- [blue_square.jpg](file:///tmp/x/blue_square.jpg) (workspace copy)"),
+    ])
+
+    // file:// URLs (percent-encoded and localhost), spaces/parentheses, angle brackets, optional titles, all supported formats.
+    #expect(ReplySegment.split("![Dog](file:///Users/alice/My%20Photos/dog.heic)") == [
+        .image(alt: "Dog", url: URL(filePath: "/Users/alice/My Photos/dog.heic")),
+    ])
+    #expect(ReplySegment.split("![Cat](file://localhost/tmp/cat.webp)") == [
+        .image(alt: "Cat", url: URL(filePath: "/tmp/cat.webp")),
+    ])
+    #expect(ReplySegment.split("![Dog](/tmp/My Photos/dog (1).PNG)") == [
+        .image(alt: "Dog", url: URL(filePath: "/tmp/My Photos/dog (1).PNG")),
+    ])
+    #expect(ReplySegment.split("![Dog](</tmp/My Photos/dog.tiff>)") == [
+        .image(alt: "Dog", url: URL(filePath: "/tmp/My Photos/dog.tiff")),
+    ])
+    #expect(ReplySegment.split(#"![Dog](/tmp/dog.gif "Animated")"#) == [
+        .image(alt: "Dog", url: URL(filePath: "/tmp/dog.gif")),
+    ])
+    #expect(ReplySegment.split("![Dog](/tmp/dog.jpeg)") == [
+        .image(alt: "Dog", url: URL(filePath: "/tmp/dog.jpeg")),
+    ])
+}
+
+@Test func splitsImagesInsideNormalParagraphs() {
+    let inline = "Here is your dog: ![Happy dog](/tmp/dog.jpg) Hope you like it!"
+    #expect(ReplySegment.split(inline) == [
+        .markdown("Here is your dog:"),
+        .image(alt: "Happy dog", url: URL(filePath: "/tmp/dog.jpg")),
+        .markdown("Hope you like it!"),
+    ])
+
+    let linked = "[![Happy dog](/tmp/dog.jpg)](file:///tmp/dog.jpg)"
+    #expect(ReplySegment.split(linked) == [
+        .image(alt: "Happy dog", url: URL(filePath: "/tmp/dog.jpg")),
+    ])
+}
+
+@Test func keepsRemoteNonImageAndCodeImagesInMarkdown() {
+    for markdown in [
+        "![Logo](https://example.com/logo.png)",
+        "![Logo](http://example.com/logo.jpg)",
+        "![Relative](images/dog.png)",
+        "![Notes](/tmp/notes.md)",
+        "![RemoteFile](file://evil.example/tmp/dog.png)",
+        "Use `![Alt](/tmp/a.png)` in markdown.",
+        "```markdown\n![Alt](/tmp/a.png)\n```",
+        #"\![Escaped](/tmp/a.png)"#,
+    ] {
+        #expect(ReplySegment.split(markdown) == [.markdown(markdown)], "Should stay markdown: \(markdown)")
+    }
+}
+
+@Test func holdsBackUnclosedMarkdownImageWhileStreaming() {
+    #expect(ReplySegment.split("Look:\n\n![Happy", streaming: true) == [.markdown("Look:\n")])
+    #expect(ReplySegment.split("Look:\n\n![Happy dog]", streaming: true) == [.markdown("Look:\n")])
+    #expect(ReplySegment.split("Look:\n\n![Happy dog](/Users/alice/dog", streaming: true) == [.markdown("Look:\n")])
+    #expect(ReplySegment.split("Look:\n\n![Happy dog](/Users/alice/dog (1", streaming: true) == [.markdown("Look:\n")])
+    #expect(ReplySegment.split("Look: ![Happy dog](/tmp/a", streaming: true) == [.markdown("Look:")])
+
+    // Once streaming ends, unfinished syntax falls through as plain markdown.
+    let unfinished = "Look:\n\n![Happy dog](/Users/alice/dog"
+    #expect(ReplySegment.split(unfinished) == [.markdown(unfinished)])
+
+    // Inline code on the last line is never held back as an image.
+    let code = "Use `![Happy"
+    #expect(ReplySegment.split(code, streaming: true) == [.markdown(code)])
+}

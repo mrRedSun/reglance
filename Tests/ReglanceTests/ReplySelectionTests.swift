@@ -117,15 +117,56 @@ struct ReplySelectionTests {
         #expect(layout.boundingRect(forGlyphRange: glyphs, in: container).minX >= 10)
     }
 
-    @Test func onlyWebAndMailLinksStayLinks() {
+    @Test func onlySafeLinksStayLinks() {
         let style = MarkdownStyle(textSize: 14, lineSpacing: 6)
-        let string = style.attributedString(MarkdownBlock.parse("[web](https://example.com) [file](file:///tmp/x)"))
+        let string = style.attributedString(MarkdownBlock.parse(
+            "[web](https://example.com) [file](file:///tmp/x) [remote](file://evil.example/x) [bad](javascript:alert)"
+        ))
         var links: [URL] = []
         string.enumerateAttribute(.link, in: NSRange(location: 0, length: string.length)) { value, _, _ in
             if let url = value as? URL { links.append(url) }
         }
-        #expect(links == [URL(string: "https://example.com")!])
-        #expect(string.string == "web file")
+        #expect(links == [URL(string: "https://example.com")!, URL(string: "file:///tmp/x")!])
+        #expect(string.string == "web file remote bad")
+    }
+
+    @Test func localReplyImagesDecodeFitAndFallBackGracefully() throws {
+        let dir = FileManager.default.temporaryDirectory.appending(path: "reglance-reply-img-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let rep = try #require(NSBitmapImageRep(
+            bitmapDataPlanes: nil, pixelsWide: 800, pixelsHigh: 400, bitsPerSample: 8,
+            samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB,
+            bytesPerRow: 0, bitsPerPixel: 0
+        ))
+        let pngURL = dir.appending(path: "sample.png")
+        try #require(rep.representation(using: .png, properties: [:])).write(to: pngURL)
+        let jpgURL = dir.appending(path: "sample.jpg")
+        try #require(rep.representation(using: .jpeg, properties: [:])).write(to: jpgURL)
+        let corruptURL = dir.appending(path: "corrupt.png")
+        try Data("not an image".utf8).write(to: corruptURL)
+        let missingURL = dir.appending(path: "missing.png")
+
+        let decodedPNG = try #require(ReplyImageStore.decode(url: pngURL))
+        #expect(decodedPNG.size.width > 0 && decodedPNG.size.height > 0)
+        #expect(ReplyImageStore.decode(url: jpgURL) != nil)
+        #expect(ReplyImageStore.decode(url: corruptURL) == nil)
+        #expect(ReplyImageStore.decode(url: missingURL) == nil)
+
+        // Fitting keeps aspect ratio, fits width, caps at maxHeight, and avoids upscaling small images.
+        #expect(ReplyImageView.fittedSize(for: CGSize(width: 1600, height: 900), maxWidth: 440, maxHeight: 320)
+            == CGSize(width: 440, height: 247.5))
+        #expect(ReplyImageView.fittedSize(for: CGSize(width: 1000, height: 1000), maxWidth: 600, maxHeight: 320)
+            == CGSize(width: 320, height: 320))
+        #expect(ReplyImageView.fittedSize(for: CGSize(width: 120, height: 80), maxWidth: 440, maxHeight: 320)
+            == CGSize(width: 120, height: 80))
+
+        // Rendering in a real headless window keeps text around a local image selectable.
+        let replyWithImage = "Before image.\n\n![Sample](\(pngURL.path))\n\nAfter image."
+        let (window, hosting) = showReply(replyWithImage)
+        defer { window.orderOut(nil) }
+        #expect(textViews(in: hosting).count == 2)
     }
 
     /// A streamed chunk replaces the text; what's selected in the part already shown stays.
