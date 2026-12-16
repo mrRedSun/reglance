@@ -56,12 +56,12 @@ Your terminal needs Screen Recording permission. Leave the mouse alone while it 
 
 ## How it talks to the backends
 
-Each chat runs on one CLI backend, chosen by the model it starts with: Claude Code, Codex or OpenCode. `BackendRouter` sends every turn and title request to the chat's own backend, so a conversation never reaches another provider. Agent mode runs on every backend, in the chat's folder with the CLI's own environment (see each backend below). Codex and OpenCode can be switched off in Settings.
+Each chat runs on one CLI backend, chosen by the model it starts with: Claude Code, Codex, OpenCode or Antigravity. `BackendRouter` sends every turn and title request to the chat's own backend, so a conversation never reaches another provider. Agent mode runs on every backend, in the chat's folder with the CLI's own environment (see each backend below). Codex, OpenCode and Antigravity can be switched off in Settings.
 
 The picker's models come from each CLI and are cached in `Models.json`; opening the bar or the chats window refreshes them at most hourly, and Check Again in Settings refreshes them at once:
 
 - Claude Code answers the stream-json `initialize` control request with its model list (the one its `/model` picker shows, including a gateway's models) and exits without contacting a model.
-- Codex answers `model/list`, OpenCode `/api/model` and `/api/provider`.
+- Codex answers `model/list`, OpenCode `/api/model` and `/api/provider`, and Antigravity `agy models`.
 
 The picker offers the newest Claude and OpenAI model of each family (`ModelFamily`).
 
@@ -89,6 +89,14 @@ Reglance runs its own `opencode serve` (the v2 API) on 127.0.0.1, on a free port
 
 Agent chats use a second server (`OpenCodeServer.agent`) with your own OpenCode environment: your config, agents, MCP servers and plugins, and each folder's AGENTS.md. Reglance adds one config layer through `OPENCODE_CONFIG_CONTENT`, an `instructions` entry pointing at `OpenCodeWorkdir/AgentInstructions.md` with the widget instructions. Each agent session runs your default agent in the agent folder (`location.directory`). Auto mode adds no rules, so your permission settings decide; bypassing adds an allow-everything rule, set again after each fork. The agent server rejects every permission request and cancels every question form, subagents' included (`declineQuestions`), so a turn never waits for an answer.
 
+### Antigravity
+
+Install Antigravity (`brew install --cask antigravity-cli`) and run `agy login` to sign in; Settings checks `--version` and `login --status`. Each turn runs its own `agy acp` subprocess (Agent Client Protocol, JSON-RPC 2.0 over stdio via `RPCProcess`). Follow-ups fork the previous reply's session (`session/fork`), so earlier ids stay unchanged for regenerate. Stop sends `session/cancel` and ends the process. Models come from `agy models`, with effort variants (`(Low)`, `(Medium)`, `(High)`, `(XHigh)`) grouped under their base model id. PDFs and mid-turn steering aren't supported.
+
+To keep an ordinary chat to web search, Reglance writes `.agents/agents/reglance.md` in `AntigravityWorkdir/` (`excludeDefaultComponents: true`, empty MCP servers and skills, `search_web` and `read_url_content` only, Reglance's system prompt as the body) and launches `agy acp --agent reglance`. Global hooks in `~/.gemini/config/hooks.json` can't be disabled this way; any tool call outside the allowlist stops the reply with a violation, and every permission request is refused. Titles use a separate tool-less workspace agent (`reglance-title.md`).
+
+An agent chat runs `agy acp` without `--agent` in the chosen folder, appending Reglance's widget instructions through `_meta.antigravity.systemPrompt.append` on `session/new` and `session/fork`. Auto mode sets `session/set_mode` to `auto` and declines any `session/request_permission` prompt; bypassing launches with `--dangerously-skip-permissions`. Tool calls show as steps under Claude Code's tool names.
+
 Rich replies (charts, HTML widgets, documents) are fenced code blocks with a custom language tag. `design/widgets.md` has the format. A reply's Markdown between widgets is one attributed string in one read-only `NSTextView` (`MarkdownText`), so a selection runs across paragraphs, lists, code and tables.
 
 ## Updates
@@ -101,14 +109,14 @@ Everything is stored under `~/Library/Application Support/Reglance/`:
 
 - `Chats/<id>.json`: one file per chat (title, timestamps, model, effort, pin/archive state, agent folder, Claude session id, messages).
 - `Chats/<id>/`: copies of that chat's attachments.
-- `ClaudeWorkdir/`, `CodexWorkdir/`, `OpenCodeWorkdir/`: the empty folders each CLI runs in for ordinary chats, so no project files or instructions get picked up. Agent chats run in their chosen folder. `OpenCodeWorkdir/Config` is the OpenCode chat server's private config, and `OpenCodeWorkdir/AgentInstructions.md` the agent server's widget instructions.
+- `ClaudeWorkdir/`, `CodexWorkdir/`, `OpenCodeWorkdir/`, `AntigravityWorkdir/`: the empty folders each CLI runs in for ordinary chats, so no project files or instructions get picked up. Agent chats run in their chosen folder. `OpenCodeWorkdir/Config` is the OpenCode chat server's private config, `OpenCodeWorkdir/AgentInstructions.md` the agent server's widget instructions, and `AntigravityWorkdir/.agents/agents/` Antigravity's lockdown and title agents.
 - `Models.json`: each backend's model list, as its CLI last gave it.
 
 ## Code layout
 
 - `Sources/ChatCore`: no UI.
-  - Shared: `ChatStreaming` (`ChatEvent`, `ContentBlock`, `ChatError`, `ChatStreamingClient`, and `TurnState`, the text and outcome every parser shares), `Backend` (the saved enum, `BackendDescriptor` and `BackendRouter`), `Models` (`ChatModel`, `ModelOption`, `ModelFamily`, `ModelSymbol`), `Subprocess` (pipes, PATH, `CLILocator`), `ChatTitle`, `SystemPrompt`.
-  - One pair of files per backend: `ClaudeBackend`/`ClaudeClient` (model list, locator, stream-json parsing), `CodexBackend`/`CodexClient` (app-server and lockdown), `OpenCodeBackend`/`OpenCodeClient` (server, `ParentGuard`, SSE). A new backend adds a pair and one `Backend` case. `ClaudeDoctor` checks Claude's install.
+  - Shared: `ChatStreaming` (`ChatEvent`, `ContentBlock`, `ChatError`, `ChatStreamingClient`, and `TurnState`, the text and outcome every parser shares), `Backend` (the saved enum, `BackendDescriptor` and `BackendRouter`), `Models` (`ChatModel`, `ModelOption`, `ModelFamily`, `ModelSymbol`), `Subprocess` (pipes, PATH, `CLILocator`, `RPCProcess`), `ChatTitle`, `SystemPrompt`.
+  - One pair of files per backend: `ClaudeBackend`/`ClaudeClient` (model list, locator, stream-json parsing), `CodexBackend`/`CodexClient` (app-server and lockdown), `OpenCodeBackend`/`OpenCodeClient` (server, `ParentGuard`, SSE), `AntigravityBackend`/`AntigravityClient` (`agy acp`, lockdown agent, parser). A new backend adds a pair and one `Backend` case. `ClaudeDoctor` checks Claude's install.
   - Chats: `Chat`/`Message`, `TokenUsage` (a reply's tokens, context and cost), `Attachment`, `ReplyContent` (splits replies into markdown and widget blocks), `ChatStore` (JSON persistence), `ChatController` (shared observable state).
   - Demo and tests: `DemoMode`, `DemoContent`, `ScriptedClient` (plays back events and records requests, for both test targets).
 - `Sources/Reglance`: the app.

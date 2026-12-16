@@ -26,10 +26,13 @@ private func router() -> (BackendRouter, [Backend: ScriptedClient]) {
 @Test func backendIsSavedWithTheChat() throws {
     let store = ChatStore.temporary()
     defer { store.removeDirectory() }
-    let chat = Chat(firstMessage: "Hi", model: ChatModel(backend: .opencode, id: "openai/gpt-5.5"))
-    try store.save(chat)
-    let loaded = try #require(store.loadAll().first)
-    #expect(loaded.model == ChatModel(backend: .opencode, id: "openai/gpt-5.5"))
+    for model in [ChatModel(backend: .opencode, id: "openai/gpt-5.5"),
+                  ChatModel(backend: .antigravity, id: "gemini-4-neon")] {
+        let chat = Chat(firstMessage: "Hi", model: model)
+        try store.save(chat)
+        let loaded = try #require(store.loadAll().first { $0.id == chat.id })
+        #expect(loaded.model == model)
+    }
 }
 
 @MainActor @Test func aChatNeverMovesToAnotherBackend() async throws {
@@ -48,7 +51,7 @@ private func router() -> (BackendRouter, [Backend: ScriptedClient]) {
     controller.regenerate(id, model: .sonnet, effort: .high)
     await controller.waitForReply(id)
 
-    #expect(clients.mapValues(\.requests.count) == [.codex: 3, .claude: 0, .opencode: 0])
+    #expect(clients.mapValues(\.requests.count) == [.codex: 3, .claude: 0, .opencode: 0, .antigravity: 0])
     let chat = try #require(controller.chat(id))
     #expect(chat.model == codex)
     #expect(chat.effort == .automatic)
@@ -62,8 +65,14 @@ private func router() -> (BackendRouter, [Backend: ScriptedClient]) {
     let (router, clients) = router()
     let controller = ChatController(store: store, client: router)
     let folder = FileManager.default.temporaryDirectory
-    for backend in [Backend.codex, .opencode] {
-        let model = ChatModel(backend: backend, id: backend == .codex ? "gpt-5.5" : "openai/gpt-5.5")
+    for backend in [Backend.codex, .opencode, .antigravity] {
+        let modelID = switch backend {
+        case .codex: "gpt-5.5"
+        case .opencode: "openai/gpt-5.5"
+        case .antigravity: "gemini-4-neon"
+        case .claude: "claude-sonnet-5-5"
+        }
+        let model = ChatModel(backend: backend, id: modelID)
         let id = controller.send("Run the tests", model: model, agentDirectory: folder, agentPermissions: .bypass, to: nil)
         await controller.waitForReply(id)
         #expect(controller.chat(id)?.messages.last?.error == nil)

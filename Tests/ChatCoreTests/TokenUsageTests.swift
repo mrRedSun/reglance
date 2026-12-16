@@ -55,6 +55,35 @@ private func usages(_ events: [ChatEvent]) -> [TokenUsage] {
     #expect(abs((usage.cost ?? 0) - 0.03) < 1e-9)
 }
 
+@Test func antigravityUsageIncludesCachedInputAndRequiresTurnUsage() throws {
+    var parser = AntigravityStreamParser()
+    let withoutTurnUsage: [String: Any] = [
+        "method": "session/update",
+        "params": ["update": ["sessionUpdate": "usage_update", "used": 0, "size": 1_048_576]],
+    ]
+    #expect(parser.consume(withoutTurnUsage).isEmpty)
+
+    let withTurnUsage: [String: Any] = [
+        "method": "session/update",
+        "params": ["update": [
+            "sessionUpdate": "usage_update",
+            "used": 11_931,
+            "size": 1_048_576,
+            "_meta": ["antigravity": ["turnUsage": [
+                "inputTokens": 20_056,
+                "outputTokens": 806,
+                "cachedReadTokens": 36_203,
+                "cachedWriteTokens": 0,
+                "thoughtTokens": 379,
+                "totalTokens": 57_065,
+            ]]],
+        ] as [String: Any]],
+    ]
+    let usage = try #require(usages(parser.consume(withTurnUsage)).last)
+    #expect(usage == TokenUsage(input: 56_259, cachedInput: 36_203, output: 806, context: 11_931, contextWindow: 1_048_576))
+    #expect(usage.cost == nil)
+}
+
 @Test func usageDerivesSpeedAndContextLeft() {
     let usage = TokenUsage(input: 10, output: 200, context: 50_000, contextWindow: 200_000, duration: 4)
     #expect(usage.outputPerSecond == 50)

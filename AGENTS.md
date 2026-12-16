@@ -1,11 +1,11 @@
 # ReGlance
 
-A lightweight native macOS chat bar (⌥Space) for Claude Code, Codex and OpenCode, plus a chats window. The README is the user-facing marketing page, CONTRIBUTING.md covers building, demo mode and code layout, and this file covers how to work on it. GLOSSARY.md names the project's concepts; use its terms.
+A lightweight native macOS chat bar (⌥Space) for Claude Code, Codex, OpenCode and Antigravity, plus a chats window. The README is the user-facing marketing page, CONTRIBUTING.md covers building, demo mode and code layout, and this file covers how to work on it. GLOSSARY.md names the project's concepts; use its terms.
 
 ## Product
 
 - **Light and fast first.** Prefer native AppKit and SwiftUI over dependencies. Drop a feature before making the app heavier.
-- **A plain chat, not a coding agent.** Each backend is a CLI the person already uses (`claude -p`, `codex app-server`, `opencode serve`), locked down to web search: Reglance's system prompt, no skills, MCP, plugins or shell, and a guard that ends the turn if another tool appears. A chat stays on the backend it started on. Anything that acts on the Mac is agent mode: the CLI's own environment in a chosen folder, on any backend, with each CLI's own safeguard in auto mode (GitHub issues #1 and #2).
+- **A plain chat, not a coding agent.** Each backend is a CLI the person already uses (`claude -p`, `codex app-server`, `opencode serve`, `agy acp`), locked down to web search: Reglance's system prompt, no skills, MCP, plugins or shell, and a guard that ends the turn if another tool appears. A chat stays on the backend it started on. Anything that acts on the Mac is agent mode: the CLI's own environment in a chosen folder, on any backend, with each CLI's own safeguard in auto mode (GitHub issues #1 and #2).
 - **The CLIs own the models.** Names, details and efforts come from each CLI's model list, cached in `Models.json`. The picker offers the newest Claude and OpenAI model of each family. Hardcoded model ids are fallbacks only (`ClaudeModel`); names come from the CLI.
 - **Hide what isn't built.** An unfinished control (dictation, the + button) stays out of the UI until it works.
 

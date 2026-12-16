@@ -3,7 +3,7 @@ import Foundation
 /// The CLI a chat runs on. Fixed when the chat is created: a conversation is never sent
 /// to another provider, because its session only exists in that CLI's own store.
 public enum Backend: String, Codable, CaseIterable, Identifiable, Sendable {
-    case claude, codex, opencode
+    case claude, codex, opencode, antigravity
 
     public var id: String { rawValue }
 
@@ -13,6 +13,7 @@ public enum Backend: String, Codable, CaseIterable, Identifiable, Sendable {
         case .claude: ClaudeBackend.self
         case .codex: CodexBackend.self
         case .opencode: OpenCodeBackend.self
+        case .antigravity: AntigravityBackend.self
         }
     }
 
@@ -30,8 +31,8 @@ public enum Backend: String, Codable, CaseIterable, Identifiable, Sendable {
 }
 
 /// Everything Reglance knows about one CLI backend. Each backend's enum (`ClaudeBackend`,
-/// `CodexBackend`, `OpenCodeBackend`) conforms in its own file, so adding a backend is one
-/// new file plus a `Backend` case.
+/// `CodexBackend`, `OpenCodeBackend`, `AntigravityBackend`) conforms in its own file, so
+/// adding a backend is one new file plus a `Backend` case.
 public protocol BackendDescriptor {
     static var displayName: String { get }
     /// The empty folder under `AppPaths.root` the CLI runs in for ordinary chats, so no

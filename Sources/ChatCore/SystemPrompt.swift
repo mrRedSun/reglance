@@ -49,8 +49,8 @@ public enum SystemPrompt {
             """
     }
 
-    /// Added to the CLI's own system prompt in agent chats (Claude Code's, Codex's or
-    /// OpenCode's), which keeps its environment, tools and date; only the rendering
+    /// Added to the CLI's own system prompt in agent chats (Claude Code's, Codex's, OpenCode's
+    /// or Antigravity's), which keeps its environment, tools and date; only the rendering
     /// instructions are added.
     public static func agentAppendix(preferences: String = "") -> String {
         agentAppendixBase + preferencesSection(preferences)

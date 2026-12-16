@@ -74,106 +74,35 @@ enum CodexLockdown {
     }
 }
 
-/// One `codex app-server` subprocess speaking newline-delimited JSON-RPC 2.0 over stdio.
-/// Responses are matched to requests by id; notifications and server requests arrive on
-/// one stream for a single consumer. `terminate()` ends the process.
+/// One `codex app-server` subprocess speaking newline-delimited JSON-RPC 2.0 over stdio
+/// (`RPCProcess`), with Codex's handshake and server-request refusals.
 final class CodexServer: @unchecked Sendable {
-    private let process: Process
-    let handle: ProcessHandle
-    private let stdin = Pipe()
-    private let lock = NSLock()
-    private var nextID = 1
-    private var responses: [Int: [String: Any]] = [:]
-    private var errorOutput = ""
-    private let errorReader: Task<String, Never>
-    private let notificationContinuation: AsyncStream<SendableJSON>.Continuation
-    let notifications: AsyncStream<SendableJSON>
+    private let rpc: RPCProcess
+    var notifications: AsyncStream<SendableJSON> { rpc.notifications }
+    var exitMessage: String { rpc.exitMessage }
 
     init(executable: URL, workingDirectory: URL, arguments: [String] = CodexLockdown.currentArguments()) throws {
-        try FileManager.default.createDirectory(at: workingDirectory, withIntermediateDirectories: true)
-        process = Process()
-        process.executableURL = executable
-        process.arguments = arguments
-        process.currentDirectoryURL = workingDirectory
-        // Not ClaudeClient's environment: that adds Claude Code's settings variables.
-        process.environment = Subprocess.environment(inherited: ProcessInfo.processInfo.environment, executable: executable)
-        let stdout = Pipe(), stderr = Pipe()
-        process.standardInput = stdin
-        process.standardOutput = stdout
-        process.standardError = stderr
-        handle = ProcessHandle(process)
-        (notifications, notificationContinuation) = AsyncStream.makeStream()
-        try process.run()
-        _ = Subprocess.ignoreBrokenPipe
-
-        errorReader = Task.detached { await Subprocess.readAll(stderr.fileHandleForReading) }
-        let continuation = notificationContinuation
-        Task.detached { [weak self] in
-            for await line in Subprocess.lines(of: stdout.fileHandleForReading) {
-                guard let object = try? JSONSerialization.jsonObject(with: line) as? [String: Any] else { continue }
-                self?.receive(object, continuation: continuation)
-            }
-            await self?.waitForErrorOutput()
-            continuation.finish()
-        }
+        rpc = try RPCProcess(name: "Codex", executable: executable, workingDirectory: workingDirectory, arguments: arguments)
     }
 
-    private func waitForErrorOutput() async {
-        let text = await errorReader.value
-        lock.withLock { errorOutput = text }
-    }
-
-    /// A response answers one of our requests; anything with a method is a notification
-    /// or a server request (such as an approval) for the consumer.
-    private func receive(_ object: [String: Any], continuation: AsyncStream<SendableJSON>.Continuation) {
-        if object["method"] == nil, let id = Self.rpcID(object) {
-            lock.withLock { responses[id] = object }
-        } else {
-            continuation.yield(SendableJSON(object))
-        }
-    }
-
-    static func rpcID(_ object: [String: Any]) -> Int? {
-        if let int = object["id"] as? Int { return int }
-        if let string = object["id"] as? String { return Int(string) }
-        return nil
-    }
+    static func rpcID(_ object: [String: Any]) -> Int? { RPCProcess.rpcID(object) }
 
     /// `initialize` and the `initialized` notification, which must precede everything else.
     func handshake() async throws {
-        _ = try await request("initialize", params: ["clientInfo": ["name": "Reglance", "version": "1"]])
-        send(["jsonrpc": "2.0", "method": "initialized", "params": [String: Any]()])
+        _ = try await rpc.request("initialize", params: ["clientInfo": ["name": "Reglance", "version": "1"]])
+        rpc.notify("initialized", params: [:])
     }
 
     /// Sends a request and waits for its response.
     @discardableResult
     func request(_ method: String, params: [String: Any]) async throws -> [String: Any] {
-        let id = post(method, params: params)
-        while true {
-            try Task.checkCancellation()
-            if let response = lock.withLock({ responses.removeValue(forKey: id) }) {
-                if let error = response["error"] as? [String: Any] {
-                    throw ChatError.failed("Codex: \(error["message"] as? String ?? "the request failed").")
-                }
-                return response["result"] as? [String: Any] ?? [:]
-            }
-            guard process.isRunning else {
-                await waitForErrorOutput()
-                throw ChatError.failed(exitMessage)
-            }
-            try await Task.sleep(for: .milliseconds(10))
-        }
+        try await rpc.request(method, params: params)
     }
 
     /// Sends a request without waiting for the response; returns its id.
     @discardableResult
     func post(_ method: String, params: [String: Any]) -> Int {
-        let id = lock.withLock {
-            defer { nextID += 1 }
-            return nextID
-        }
-        send(["jsonrpc": "2.0", "id": id, "method": method, "params": params])
-        return id
+        rpc.post(method, params: params)
     }
 
     /// Answers a server request with a refusal, in the shape its method expects. Reglance
@@ -183,9 +112,9 @@ final class CodexServer: @unchecked Sendable {
         guard let id = request["id"] else { return }
         let method = request["method"] as? String ?? ""
         if let result = Self.refusal(for: method) {
-            send(["jsonrpc": "2.0", "id": id, "result": result])
+            rpc.reply(to: id, result: result)
         } else {
-            send(["jsonrpc": "2.0", "id": id, "error": ["code": -32601, "message": "ReGlance doesn't handle \(method)."]])
+            rpc.replyError(to: id, code: -32601, message: "ReGlance doesn't handle \(method).")
         }
     }
 
@@ -200,25 +129,7 @@ final class CodexServer: @unchecked Sendable {
         }
     }
 
-    private func send(_ object: [String: Any]) {
-        guard var line = try? JSONSerialization.data(withJSONObject: object, options: [.withoutEscapingSlashes]) else { return }
-        line.append(UInt8(ascii: "\n"))
-        try? stdin.fileHandleForWriting.write(contentsOf: line)
-    }
-
-    /// Why the process ended, from its stderr when it said anything.
-    var exitMessage: String {
-        let detail = lock.withLock { errorOutput }.trimmingCharacters(in: .whitespacesAndNewlines)
-        let lastLine = detail.split(whereSeparator: \.isNewline).last.map(String.init)
-        return lastLine.map { "Codex stopped: \($0)" } ?? "Codex stopped unexpectedly."
-    }
-
-    func terminate() {
-        notificationContinuation.finish()
-        handle.terminate()
-    }
-
-    deinit { terminate() }
+    func terminate() { rpc.terminate() }
 }
 
 /// The `codex` CLI as a streaming chat: one `codex app-server` per turn (it starts in a
@@ -408,7 +319,7 @@ public struct CodexClient: ChatStreamingClient {
 
     /// A request from the server (it has both an id and a method), such as an approval.
     static func isServerRequest(_ object: [String: Any]) -> Bool {
-        object["method"] != nil && object["id"] != nil
+        RPCProcess.isServerRequest(object)
     }
 
     /// Images as temp files, keyed by their position in `content`.

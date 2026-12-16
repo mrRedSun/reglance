@@ -13,7 +13,7 @@ final class ModelLibrary {
     /// Demo mode keeps every backend on, whatever the person switched off.
     static var shared = DemoMode.isEnabled
         ? ModelLibrary(fixed: [.claude: DemoContent.models, .codex: DemoContent.codexModels,
-                               .opencode: DemoContent.openCodeModels],
+                               .opencode: DemoContent.openCodeModels, .antigravity: DemoContent.antigravityModels],
                        defaults: Preferences.store)
         : ModelLibrary(cacheURL: AppPaths.root.appending(path: "Models.json"))
 

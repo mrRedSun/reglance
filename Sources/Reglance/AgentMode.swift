@@ -2,8 +2,8 @@ import AppKit
 import ChatCore
 import SwiftUI
 
-/// Agent mode: a chat that runs the CLI's normal environment (Claude Code, Codex or
-/// OpenCode, whichever the chat's model is on) in a chosen folder. New agent chats run in
+/// Agent mode: a chat that runs the CLI's normal environment (Claude Code, Codex,
+/// OpenCode or Antigravity, whichever the chat's model is on) in a chosen folder. New agent chats run in
 /// auto mode (blue), or with permissions bypassed (red) once that's turned on in Settings. Every composer starts with agent mode off;
 /// the person turns it on with the composer's Agent button, ⌘⇧A, or "/" typed into an
 /// empty composer, which starts a new agent chat. Delete in the empty composer turns it
@@ -42,14 +42,15 @@ enum AgentMode {
             let alert = NSAlert()
             alert.messageText = "Turn On Agent Mode?"
             alert.informativeText = """
-                In agent mode, the model runs as its CLI does (Claude Code, Codex or \
-                OpenCode) in a folder you choose, with your settings, instructions, skills, \
+                In agent mode, the model runs as its CLI does (Claude Code, Codex, OpenCode or \
+                Antigravity) in a folder you choose, with your settings, instructions, skills, \
                 plugins and MCP servers.
 
                 It runs in auto mode, without asking you: Claude Code checks each action and \
                 blocks risky ones; Codex works in its sandbox and auto-review decides what \
                 needs more; OpenCode follows your OpenCode permission settings and declines \
-                anything they'd ask about. It's a safeguard, not a sandbox.
+                anything they'd ask about; Antigravity approves edits and safe commands and \
+                declines anything that asks. It's a safeguard, not a sandbox.
 
                 Agent mode applies only to new chats started with it on. Ordinary chats stay \
                 limited to web search.
@@ -74,7 +75,7 @@ enum AgentMode {
         alert.informativeText = """
             New agent chats will skip every permission check: commands, file changes and \
             other actions on this Mac run without asking you first and without auto mode's \
-            safety check, on Claude Code, Codex and OpenCode alike. The red styling is a warning, not a sandbox.
+            safety check, on Claude Code, Codex, OpenCode and Antigravity alike. The red styling is a warning, not a sandbox.
 
             Agent chats you already have keep the permissions they were started with.
             """
@@ -139,6 +140,7 @@ extension AgentPermissions {
         case (.auto, .claude): "Claude runs actions it judges safe without asking, in \(folder). Risky ones are blocked."
         case (.auto, .codex): "Codex works in its sandbox in \(folder); auto-review decides anything that needs more."
         case (.auto, .opencode): "OpenCode follows your OpenCode permissions in \(folder); anything they'd ask about is declined."
+        case (.auto, .antigravity): "Antigravity approves edits and safe commands in \(folder); anything that asks is declined."
         case (.bypass, _): "Commands and file changes run without asking, in \(folder)."
         }
     }

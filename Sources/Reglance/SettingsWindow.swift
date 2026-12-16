@@ -304,7 +304,8 @@ private struct AgentSettings: View {
                      ? "New agent chats run every action without asking. They glow red."
                      : "New agent chats run in auto mode. They glow blue. Claude Code runs actions it judges safe and blocks risky "
                        + "ones; Codex works in its sandbox, and auto-review decides anything that needs more; OpenCode follows your "
-                       + "OpenCode permissions and declines anything they'd ask about.")
+                       + "OpenCode permissions and declines anything they'd ask about; Antigravity approves edits and safe commands "
+                       + "and declines anything that asks.")
                     .font(.callout)
                     .foregroundStyle(.secondary)
             }

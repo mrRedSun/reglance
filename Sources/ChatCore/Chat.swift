@@ -65,8 +65,9 @@ public struct Message: Codable, Identifiable, Equatable, Sendable {
 /// How an agent chat's actions are approved. Reglance can't ask mid-turn, so the CLI decides.
 public enum AgentPermissions: String, Codable, Sendable {
     /// Each CLI's own safeguard: Claude Code's auto mode (a classifier runs actions it judges
-    /// safe and blocks risky ones), Codex's sandbox with auto-review, or OpenCode's own
-    /// permission settings with anything they'd ask about declined.
+    /// safe and blocks risky ones), Codex's sandbox with auto-review, OpenCode's own
+    /// permission settings with anything they'd ask about declined, or Antigravity's auto mode
+    /// (edits and safe commands run; anything that asks is declined).
     case auto
     /// Every action runs without asking. Opt-in from Settings.
     case bypass
@@ -113,7 +114,7 @@ public struct Chat: Codable, Identifiable, Equatable, Sendable {
     public var isPinned: Bool
     public var isArchived: Bool
     /// Set for agent chats: the folder the CLI runs in, with the CLI's normal environment
-    /// (Claude Code's, Codex's or OpenCode's). Nil for ordinary chats, which stay limited to web search and fetch.
+    /// (Claude Code's, Codex's, OpenCode's or Antigravity's). Nil for ordinary chats, which stay limited to web search and fetch.
     /// Fixed when the chat is created; a CLI session can only be resumed from the folder
     /// it was created in.
     public var agentDirectory: URL?

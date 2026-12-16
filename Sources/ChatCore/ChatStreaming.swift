@@ -9,7 +9,7 @@ public enum ChatEvent: Equatable, Sendable {
     /// A streamed chunk of extended thinking (models that think, e.g. Opus).
     case thinking(String)
     /// The model started using a tool: `WebSearch` (detail = query), `WebFetch` (detail = URL),
-    /// or in agent chats any tool the CLI runs (Codex's and OpenCode's under Claude Code's names).
+    /// or in agent chats any tool the CLI runs (Codex's, OpenCode's and Antigravity's under Claude Code's names).
     case tool(name: String, detail: String)
     /// What the last tool call turned out to be, from a backend that reports it only once
     /// the call is done: Codex sends a search's query, or that it opened a page, at the end.

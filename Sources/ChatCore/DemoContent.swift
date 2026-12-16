@@ -20,7 +20,7 @@ public enum DemoContent {
     ]
     static let demoEfforts: [Effort] = [.automatic, .low, .medium, .high, .xhigh, .max]
 
-    /// Codex and OpenCode in demo mode, so the picker shows every backend's section.
+    /// Codex, OpenCode and Antigravity in demo mode, so the picker shows every backend's section.
     public static let codexModels: [ModelOption] = [
         ModelOption(model: ChatModel(backend: .codex, id: "gpt-6-astra"), name: "GPT-6-Astra",
                     detail: "Frontier intelligence", efforts: demoEfforts),
@@ -30,6 +30,12 @@ public enum DemoContent {
     public static let openCodeModels: [ModelOption] = [
         ModelOption(model: ChatModel(backend: .opencode, id: "zai-coding-plan/glm-5.3"), name: "GLM-5.3",
                     detail: "Z.AI Coding Plan", efforts: [.automatic, .low, .high, .max]),
+    ]
+    public static let antigravityModels: [ModelOption] = [
+        ModelOption(model: ChatModel(backend: .antigravity, id: "gemini-4-neon"), name: "Gemini 4 Neon",
+                    efforts: [.automatic, .low, .medium, .high, .xhigh]),
+        ModelOption(model: ChatModel(backend: .antigravity, id: "gemini-4-carbon"), name: "Gemini 4 Carbon",
+                    efforts: [.automatic, .low, .medium, .high]),
     ]
 
     public static let heroQuestion = "How much caffeine is in coffee vs. tea?"

@@ -76,6 +76,194 @@ struct SendableJSON: @unchecked Sendable {
     init(_ value: [String: Any]) { self.value = value }
 }
 
+/// A JSON-RPC request or response id: integer or string, keeping its original JSON type.
+enum RPCID: Hashable, Sendable {
+    case int(Int)
+    case string(String)
+
+    init?(_ value: Any?) {
+        switch value {
+        case let string as String:
+            self = .string(string)
+        case let number as NSNumber where CFGetTypeID(number) != CFBooleanGetTypeID():
+            self = .int(number.intValue)
+        default:
+            return nil
+        }
+    }
+
+    /// Numeric value when the id is an integer or a numeric string (e.g. `3` or `"3"`).
+    var intValue: Int? {
+        switch self {
+        case .int(let int): int
+        case .string(let string): Int(string)
+        }
+    }
+}
+
+/// One CLI subprocess speaking newline-delimited JSON-RPC 2.0 over stdio (used by Codex
+/// and Antigravity). Responses to `request(...)` are matched by id; notifications, server
+/// requests, and responses to `post(...)` arrive in order on `notifications` for a single
+/// consumer. `terminate()` ends the process.
+final class RPCProcess: @unchecked Sendable {
+    private let name: String
+    private let process: Process
+    let handle: ProcessHandle
+    private let stdin = Pipe()
+    private let lock = NSLock()
+    private var nextID = 1
+    private var awaitedIDs: Set<Int> = []
+    private var responses: [Int: [String: Any]] = [:]
+    private var errorOutput = ""
+    private let errorReader: Task<String, Never>
+    private let notificationContinuation: AsyncStream<SendableJSON>.Continuation
+    let notifications: AsyncStream<SendableJSON>
+
+    init(name: String, executable: URL, workingDirectory: URL, arguments: [String]) throws {
+        self.name = name
+        try FileManager.default.createDirectory(at: workingDirectory, withIntermediateDirectories: true)
+        process = Process()
+        process.executableURL = executable
+        process.arguments = arguments
+        process.currentDirectoryURL = workingDirectory
+        // Not ClaudeClient's environment: that adds Claude Code's settings variables.
+        process.environment = Subprocess.environment(inherited: ProcessInfo.processInfo.environment, executable: executable)
+        let stdout = Pipe(), stderr = Pipe()
+        process.standardInput = stdin
+        process.standardOutput = stdout
+        process.standardError = stderr
+        handle = ProcessHandle(process)
+        (notifications, notificationContinuation) = AsyncStream.makeStream()
+        try process.run()
+        _ = Subprocess.ignoreBrokenPipe
+
+        errorReader = Task.detached { await Subprocess.readAll(stderr.fileHandleForReading) }
+        let continuation = notificationContinuation
+        Task.detached { [weak self] in
+            for await line in Subprocess.lines(of: stdout.fileHandleForReading) {
+                guard let object = try? JSONSerialization.jsonObject(with: line) as? [String: Any] else { continue }
+                self?.receive(object, continuation: continuation)
+            }
+            await self?.waitForErrorOutput()
+            continuation.finish()
+        }
+    }
+
+    private func waitForErrorOutput() async {
+        let text = await errorReader.value
+        lock.withLock { errorOutput = text }
+    }
+
+    /// Matches a response to a pending `request(...)`; notifications, server requests, and
+    /// responses to `post(...)` stream in arrival order on `notifications`.
+    private func receive(_ object: [String: Any], continuation: AsyncStream<SendableJSON>.Continuation) {
+        if object["method"] == nil, let id = Self.rpcID(object) {
+            let awaited = lock.withLock {
+                guard awaitedIDs.remove(id) != nil else { return false }
+                responses[id] = object
+                return true
+            }
+            if awaited { return }
+        }
+        continuation.yield(SendableJSON(object))
+    }
+
+    static func rpcID(_ object: [String: Any]) -> Int? {
+        RPCID(object["id"])?.intValue
+    }
+
+    /// A request from the server (it has both an id — integer or string — and a method),
+    /// such as a permission or approval prompt.
+    static func isServerRequest(_ object: [String: Any]) -> Bool {
+        object["method"] != nil && RPCID(object["id"]) != nil
+    }
+
+    /// Sends a request and waits for its response.
+    @discardableResult
+    func request(_ method: String, params: [String: Any]) async throws -> [String: Any] {
+        let id = lock.withLock {
+            defer { nextID += 1 }
+            awaitedIDs.insert(nextID)
+            return nextID
+        }
+        defer {
+            lock.withLock {
+                _ = awaitedIDs.remove(id)
+                _ = responses.removeValue(forKey: id)
+            }
+        }
+        send(["jsonrpc": "2.0", "id": id, "method": method, "params": params])
+        while true {
+            try Task.checkCancellation()
+            if let response = lock.withLock({ responses.removeValue(forKey: id) }) {
+                return try Self.unwrap(response, name: name)
+            }
+            guard process.isRunning else {
+                await waitForErrorOutput()
+                if let response = lock.withLock({ responses.removeValue(forKey: id) }) {
+                    return try Self.unwrap(response, name: name)
+                }
+                throw ChatError.failed(exitMessage)
+            }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+    }
+
+    private static func unwrap(_ response: [String: Any], name: String) throws -> [String: Any] {
+        if let error = response["error"] as? [String: Any] {
+            throw ChatError.failed("\(name): \(error["message"] as? String ?? "the request failed").")
+        }
+        return response["result"] as? [String: Any] ?? [:]
+    }
+
+    /// Sends a request without awaiting the response; its response arrives on `notifications`
+    /// in order with any notifications emitted while the server handles it.
+    @discardableResult
+    func post(_ method: String, params: [String: Any]) -> Int {
+        let id = lock.withLock {
+            defer { nextID += 1 }
+            return nextID
+        }
+        send(["jsonrpc": "2.0", "id": id, "method": method, "params": params])
+        return id
+    }
+
+    /// Sends a JSON-RPC notification (no id, no response expected).
+    func notify(_ method: String, params: [String: Any]) {
+        send(["jsonrpc": "2.0", "method": method, "params": params])
+    }
+
+    /// Replies to a server request, echoing `id` with its original JSON type.
+    func reply(to id: Any, result: [String: Any]) {
+        send(["jsonrpc": "2.0", "id": id, "result": result])
+    }
+
+    /// Rejects a server request with a JSON-RPC error, echoing `id` with its original type.
+    func replyError(to id: Any, code: Int, message: String) {
+        send(["jsonrpc": "2.0", "id": id, "error": ["code": code, "message": message]])
+    }
+
+    func send(_ object: [String: Any]) {
+        guard var line = try? JSONSerialization.data(withJSONObject: object, options: [.withoutEscapingSlashes]) else { return }
+        line.append(UInt8(ascii: "\n"))
+        try? stdin.fileHandleForWriting.write(contentsOf: line)
+    }
+
+    /// Why the process ended, from its stderr when it said anything.
+    var exitMessage: String {
+        let detail = lock.withLock { errorOutput }.trimmingCharacters(in: .whitespacesAndNewlines)
+        let lastLine = detail.split(whereSeparator: \.isNewline).last.map(String.init)
+        return lastLine.map { "\(name) stopped: \($0)" } ?? "\(name) stopped unexpectedly."
+    }
+
+    func terminate() {
+        notificationContinuation.finish()
+        handle.terminate()
+    }
+
+    deinit { terminate() }
+}
+
 /// Finds a CLI binary. Apps launched from Finder don't inherit the shell PATH, so check
 /// the usual install locations first, then ask an interactive login shell once.
 public enum CLILocator {
