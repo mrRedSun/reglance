@@ -84,6 +84,26 @@ enum ReplyImageStore {
         return image
     }
 
+    /// The image's size in pixels, read from the file's header without decoding it, with
+    /// EXIF rotation applied. Pixels rather than `NSImage.size`, which divides by the file's
+    /// DPI: a 300 DPI photo would otherwise show at a quarter of its width.
+    static func pixelSize(of url: URL) -> CGSize? {
+        guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
+              let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+              let width = properties[kCGImagePropertyPixelWidth] as? Int,
+              let height = properties[kCGImagePropertyPixelHeight] as? Int,
+              width > 0, height > 0 else { return nil }
+        let orientation = properties[kCGImagePropertyOrientation] as? Int ?? 1
+        // Orientations 5–8 rotate the image a quarter turn.
+        return orientation >= 5 ? CGSize(width: height, height: width) : CGSize(width: width, height: height)
+    }
+
+    /// Pixel size of a decoded image (`pixelSize(of:)`), falling back to its point size.
+    static func pixelSize(of image: NSImage) -> CGSize {
+        guard let rep = image.representations.first, rep.pixelsWide > 0, rep.pixelsHigh > 0 else { return image.size }
+        return CGSize(width: rep.pixelsWide, height: rep.pixelsHigh)
+    }
+
     static func load(url: URL, key: String) async -> NSImage? {
         if let cached = cache.object(forKey: key as NSString) { return cached }
         let data = await Task.detached(priority: .userInitiated) {
@@ -127,10 +147,19 @@ struct ReplyImageView: View {
     var body: some View {
         let key = ReplyImageStore.cacheKey(for: url)
         let displayImage = loadedImage ?? key.flatMap(ReplyImageStore.cachedImage(for:))
+        let pixelSize = key == nil ? nil : ReplyImageStore.pixelSize(of: url)
         Group {
             if let image = displayImage {
                 imageButton(image)
-            } else if key == nil || failed {
+            } else if let pixelSize, !failed {
+                // Never empty while loading: SwiftUI doesn't run `.task` on an empty view.
+                // The placeholder already has the image's size, so nothing moves when it loads.
+                FittedImageLayout(imageSize: pixelSize, maxHeight: Self.maxHeight) {
+                    RoundedRectangle(cornerRadius: Self.cornerRadius, style: .continuous)
+                        .fill(.primary.opacity(0.05))
+                }
+                .accessibilityHidden(true)
+            } else if key == nil || failed || pixelSize == nil {
                 if !alt.isEmpty {
                     Text(alt)
                         .font(.system(size: textSize))
@@ -163,7 +192,7 @@ struct ReplyImageView: View {
         return Button {
             NSWorkspace.shared.open(url)
         } label: {
-            FittedImageLayout(imageSize: image.size, maxHeight: Self.maxHeight) {
+            FittedImageLayout(imageSize: ReplyImageStore.pixelSize(of: image), maxHeight: Self.maxHeight) {
                 Image(nsImage: image)
                     .resizable()
                     .clipShape(shape)

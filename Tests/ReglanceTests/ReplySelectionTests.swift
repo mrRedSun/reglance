@@ -169,6 +169,36 @@ struct ReplySelectionTests {
         #expect(textViews(in: hosting).count == 2)
     }
 
+    /// A reply image that isn't cached yet loads and takes its fitted size: the view must not
+    /// be empty while loading, or SwiftUI never starts the load (a blank gap in 0.11.1).
+    @Test func anUncachedReplyImageLoadsAndShows() throws {
+        let dir = FileManager.default.temporaryDirectory.appending(path: "reglance-reply-img-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let rep = try #require(NSBitmapImageRep(
+            bitmapDataPlanes: nil, pixelsWide: 400, pixelsHigh: 200, bitsPerSample: 8,
+            samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB,
+            bytesPerRow: 0, bitsPerPixel: 0
+        ))
+        // 288 DPI, like the 300 DPI photos image models save: 100×50 points but 400×200 pixels.
+        rep.size = CGSize(width: 100, height: 50)
+        let url = dir.appending(path: "fresh.png")
+        try #require(rep.representation(using: .png, properties: [:])).write(to: url)
+        #expect(ReplyImageStore.pixelSize(of: url) == CGSize(width: 400, height: 200))
+        #expect(ReplyImageStore.decode(url: url).map(ReplyImageStore.pixelSize(of:)) == CGSize(width: 400, height: 200))
+
+        let (plainWindow, plain) = showReply("Before image.\n\nAfter image.")
+        defer { plainWindow.orderOut(nil) }
+        let (window, hosting) = showReply("Before image.\n\n![Fresh](\(url.path))\n\nAfter image.")
+        defer { window.orderOut(nil) }
+        let deadline = Date.now.addingTimeInterval(3)
+        while hosting.fittingSize.height < plain.fittingSize.height + 150, Date.now < deadline {
+            RunLoop.main.run(until: .now.addingTimeInterval(0.05))
+            hosting.layoutSubtreeIfNeeded()
+        }
+        #expect(hosting.fittingSize.height >= plain.fittingSize.height + 150)
+    }
+
     /// A streamed chunk replaces the text; what's selected in the part already shown stays.
     @Test func streamingKeepsTheSelection() {
         let text = MarkdownTextView()
