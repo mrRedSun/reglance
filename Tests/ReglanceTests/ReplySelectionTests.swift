@@ -102,8 +102,9 @@ struct ReplySelectionTests {
 
         let cell = (string.string as NSString).range(of: "Value")
         let cellStyle = try #require(string.attribute(.paragraphStyle, at: cell.location, effectiveRange: nil) as? NSParagraphStyle)
-        #expect(cellStyle.textBlocks.first is TableBox)
-        #expect(cellStyle.textBlocks.last is NSTextTableBlock)
+        let cellBlock = try #require(cellStyle.textBlocks.first as? NSTextTableBlock)
+        #expect(cellStyle.textBlocks.count == 1)
+        #expect(cellBlock.table is TableGrid)
         #expect(cellStyle.alignment == .right)
 
         // Laid out, the code starts inside its padding.

@@ -125,17 +125,21 @@ struct MarkdownStyle: Equatable {
     var font: NSFont { .systemFont(ofSize: textSize) }
 
     /// The blocks as one string. Each block's last line carries the space below it, so the
-    /// newline between blocks never adds an empty line.
+    /// newline between blocks never adds an empty line. TextKit ignores a table's margins and
+    /// its cells', so the block after a table carries that space above it instead.
     func attributedString(_ blocks: [MarkdownBlock]) -> NSAttributedString {
         let result = NSMutableAttributedString()
+        var afterTable = false
         for (index, block) in blocks.enumerated() {
             let part = render(block)
             guard part.length > 0 else { continue }
             if result.length > 0 {
                 result.append(NSAttributedString(string: "\n", attributes: result.attributes(at: result.length - 1, effectiveRange: nil)))
             }
-            if index < blocks.count - 1 { spaceBelow(part, isBoxed: block.isBoxed) }
+            if afterTable { spaceAbove(part) }
+            if index < blocks.count - 1, !block.isTable { spaceBelow(part, isBoxed: block.isBoxed) }
             result.append(part)
+            afterTable = block.isTable
         }
         return result
     }
@@ -177,6 +181,23 @@ struct MarkdownStyle: Equatable {
         part.addAttribute(.paragraphStyle, value: style, range: last)
     }
 
+    /// Adds the space below a table above the block after it. TextKit honors a top margin on a
+    /// table or a code block (outside its background, `fillRounded`), and paragraph spacing
+    /// before anything else.
+    private func spaceAbove(_ part: NSMutableAttributedString) {
+        let first = (part.string as NSString).paragraphRange(for: NSRange(location: 0, length: 0))
+        guard let style = (part.attribute(.paragraphStyle, at: 0, effectiveRange: nil) as? NSParagraphStyle)?
+            .mutableCopy() as? NSMutableParagraphStyle else { return }
+        if let cell = style.textBlocks.first as? NSTextTableBlock {
+            cell.table.setWidth(blockSpacing, type: .absoluteValueType, for: .margin, edge: .minY)
+        } else if let box = style.textBlocks.first {
+            box.setWidth(blockSpacing, type: .absoluteValueType, for: .margin, edge: .minY)
+        } else {
+            style.paragraphSpacingBefore = blockSpacing
+            part.addAttribute(.paragraphStyle, value: style, range: first)
+        }
+    }
+
     // MARK: Blocks
 
     private func list(_ items: [MarkdownBlock.ListItem]) -> NSMutableAttributedString {
@@ -212,40 +233,68 @@ struct MarkdownStyle: Equatable {
         ])
     }
 
-    /// A text table inside a rounded box: a line under the header and fainter ones between
-    /// rows. Each cell is a paragraph, so long cells wrap within their column.
+    /// A text table on a rounded background, with hairlines between rows inset from its edges
+    /// and a stronger one under the header. Each cell is a paragraph, so long cells wrap within
+    /// their column, and each column's width follows its content. The table ignores its own
+    /// padding, so the cells along its edges pad it.
     private func table(_ table: MarkdownBlock.Table) -> NSMutableAttributedString {
-        let box = MarkdownBox.table()
-        let grid = NSTextTable()
+        let grid = TableGrid()
+        let lastColumn = table.header.count - 1
         grid.numberOfColumns = table.header.count
         grid.collapsesBorders = true
         grid.hidesEmptyCells = false
         let cellFont = NSFont.systemFont(ofSize: textSize - 1)
         let headerFont = NSFont.systemFont(ofSize: textSize - 1, weight: .semibold)
         let rows = [table.header] + table.rows
+        let text = rows.map { cells in
+            // An empty cell still needs a character, or the next cell's text takes its place.
+            table.header.indices.map { column in column < cells.count && !cells[column].isEmpty ? cells[column] : " " }
+        }
+        let shares = Self.columnShares(text.enumerated().map { row, cells in
+            cells.map { (MarkdownText.inline($0).characters.count, row == 0) }
+        })
         let result = NSMutableAttributedString()
-        for (row, cells) in rows.enumerated() {
+        for (row, cells) in text.enumerated() {
             for column in table.header.indices {
-                let cell = NSTextTableBlock(table: grid, startingRow: row, rowSpan: 1, startingColumn: column, columnSpan: 1)
-                cell.setWidth(7, type: .absoluteValueType, for: .padding, edge: .minX)
-                cell.setWidth(7, type: .absoluteValueType, for: .padding, edge: .maxX)
-                cell.setWidth(4, type: .absoluteValueType, for: .padding, edge: .minY)
-                cell.setWidth(4, type: .absoluteValueType, for: .padding, edge: .maxY)
+                let cell = TableCell(table: grid, startingRow: row, rowSpan: 1, startingColumn: column, columnSpan: 1)
+                cell.setValue(shares[column], type: .percentageValueType, for: .width)
+                cell.setWidth(column == 0 ? TableCell.inset : 8, type: .absoluteValueType, for: .padding, edge: .minX)
+                cell.setWidth(column == lastColumn ? TableCell.inset : 8, type: .absoluteValueType, for: .padding, edge: .maxX)
+                cell.setWidth(row == 0 ? 9 : 7, type: .absoluteValueType, for: .padding, edge: .minY)
+                cell.setWidth(row == rows.count - 1 ? 9 : 7, type: .absoluteValueType, for: .padding, edge: .maxY)
                 if row < rows.count - 1 {
-                    cell.setWidth(0.5, type: .absoluteValueType, for: .border, edge: .maxY)
-                    cell.setBorderColor(NSColor.separatorColor.withAlphaComponent(row == 0 ? 1 : 0.5), for: .maxY)
+                    // Room for the hairline `TableCell` draws; TextKit's own border stays clear.
+                    cell.setWidth(1, type: .absoluteValueType, for: .border, edge: .maxY)
+                    cell.setBorderColor(.clear, for: .maxY)
                 }
                 let style = NSMutableParagraphStyle()
                 style.lineSpacing = 2
                 style.alignment = table.alignments[column]
-                style.textBlocks = [box, cell]
+                // Only the cell: `NSTextTable` takes a cell paragraph's first block for its cell, and
+                // asking a block nested around the table for its `table` ends the app.
+                style.textBlocks = [cell]
                 if result.length > 0 {
                     result.append(NSAttributedString(string: "\n", attributes: result.attributes(at: result.length - 1, effectiveRange: nil)))
                 }
-                result.append(inline(column < cells.count ? cells[column] : "", font: row == 0 ? headerFont : cellFont, paragraph: style))
+                result.append(inline(cells[column], font: row == 0 ? headerFont : cellFont, paragraph: style))
             }
         }
         return result
+    }
+
+    /// Each column's percentage of the table's width, from its longest cell in characters
+    /// (header cells count a little wider, being bold). Short columns keep room for a word or
+    /// two and long ones are capped, so a single long cell wraps instead of squeezing the rest.
+    static func columnShares(_ rows: [[(length: Int, isHeader: Bool)]]) -> [CGFloat] {
+        guard let columns = rows.first?.count, columns > 0 else { return [] }
+        let weights = (0..<columns).map { column in
+            let longest = rows.map { row in
+                column < row.count ? CGFloat(row[column].length) * (row[column].isHeader ? 1.1 : 1) : 0
+            }.max() ?? 0
+            return min(max(longest, 6), 40)
+        }
+        let total = weights.reduce(0, +)
+        return weights.map { $0 / total * 100 }
     }
 
     // MARK: Inline
@@ -286,16 +335,68 @@ private extension MarkdownBlock {
         default: false
         }
     }
+
+    var isTable: Bool {
+        if case .table = self { true } else { false }
+    }
 }
 
 /// The rounded fill behind a code block. TextKit draws one per run of paragraphs that share
-/// the block, so a whole code block (or a table, `TableBox`) gets one background.
-nonisolated class MarkdownBox: NSTextBlock {
-    /// No stored properties: TextKit copies blocks, and a copy keeps only the class.
-    var fillOpacity: CGFloat { 0.07 }
+/// the block, so a whole code block gets one background.
+nonisolated final class MarkdownBox: NSTextBlock {
+    static func code() -> MarkdownBox {
+        let box = MarkdownBox()
+        box.pad(horizontal: 10, vertical: 10)
+        return box
+    }
 
-    convenience init(horizontal: CGFloat, vertical: CGFloat) {
-        self.init()
+    override func drawBackground(withFrame frameRect: NSRect, in controlView: NSView?,
+                                 characterRange charRange: NSRange, layoutManager: NSLayoutManager) {
+        fillRounded(frameRect, opacity: 0.07, outline: TableCell.hairline(in: controlView))
+    }
+}
+
+/// A table that draws its own rounded fill, like `MarkdownBox` but fainter. The box can't be a
+/// block around the table: `NSTextTable` throws while drawing if a cell isn't the first block.
+/// TextKit ignores the table's padding and margins, so its edge cells pad it (`MarkdownStyle.table`)
+/// and the block after it carries the space between them (`MarkdownStyle.spaceAbove`).
+nonisolated final class TableGrid: NSTextTable {
+    override func drawBackground(withFrame frameRect: NSRect, in controlView: NSView?,
+                                 characterRange charRange: NSRange, layoutManager: NSLayoutManager) {
+        fillRounded(frameRect, opacity: 0.045, outline: TableCell.hairline(in: controlView))
+    }
+}
+
+/// A table cell that draws a hairline below it when it has a bottom border, inset from the
+/// table's rounded edges like a list's separators. The header's line is stronger.
+nonisolated final class TableCell: NSTextTableBlock {
+    /// The padding at the table's sides, which the lines stop short of.
+    static let inset: CGFloat = 12
+
+    override func drawBackground(withFrame frameRect: NSRect, in controlView: NSView?,
+                                 characterRange charRange: NSRange, layoutManager: NSLayoutManager) {
+        let thickness = width(for: .border, edge: .maxY)
+        guard thickness > 0 else { return }
+        let hairline = Self.hairline(in: controlView)
+        var line = frameRect
+        if startingColumn == 0 { line.origin.x += Self.inset; line.size.width -= Self.inset }
+        if startingColumn == table.numberOfColumns - 1 { line.size.width -= Self.inset }
+        line.origin.y = frameRect.maxY - thickness
+        line.size.height = hairline
+        (startingRow == 0 ? NSColor.tertiaryLabelColor : NSColor.separatorColor).setFill()
+        line.fill(using: .sourceOver)
+    }
+
+    /// One device pixel. TextKit draws on the main thread.
+    static func hairline(in view: NSView?) -> CGFloat {
+        MainActor.assumeIsolated { 1 / (view?.window?.backingScaleFactor ?? 2) }
+    }
+}
+
+nonisolated private extension NSTextBlock {
+    /// No stored properties in the subclasses: TextKit copies blocks, and a copy keeps only
+    /// the class and these values.
+    func pad(horizontal: CGFloat, vertical: CGFloat) {
         // Without a width, TextKit drops the padding from every paragraph after the first,
         // and from all of them when the paragraph style has line spacing.
         setValue(100, type: .percentageValueType, for: .width)
@@ -305,22 +406,21 @@ nonisolated class MarkdownBox: NSTextBlock {
         setWidth(vertical, type: .absoluteValueType, for: .padding, edge: .maxY)
     }
 
-    static func code() -> MarkdownBox { MarkdownBox(horizontal: 10, vertical: 10) }
-    static func table() -> MarkdownBox { TableBox(horizontal: 5, vertical: 5) }
-
-    /// The frame includes the margin below the block, which stays clear. Text views are
-    /// flipped, so that margin is the frame's last points.
-    override func drawBackground(withFrame frameRect: NSRect, in controlView: NSView?,
-                                 characterRange charRange: NSRange, layoutManager: NSLayoutManager) {
+    /// The frame includes the margins above and below the block, which stay clear. Text views
+    /// are flipped, so the top margin is the frame's first points.
+    /// A faint fill with a hairline outline, like a System Settings group.
+    func fillRounded(_ frameRect: NSRect, opacity: CGFloat, outline: CGFloat) {
         var rect = frameRect
-        rect.size.height -= width(for: .margin, edge: .maxY)
-        NSColor.labelColor.withAlphaComponent(fillOpacity).setFill()
-        NSBezierPath(roundedRect: rect, xRadius: 10, yRadius: 10).fill()
+        rect.origin.y += width(for: .margin, edge: .minY)
+        rect.size.height -= width(for: .margin, edge: .minY) + width(for: .margin, edge: .maxY)
+        rect = rect.insetBy(dx: outline / 2, dy: outline / 2)
+        let shape = NSBezierPath(roundedRect: rect, xRadius: 10, yRadius: 10)
+        NSColor.labelColor.withAlphaComponent(opacity).setFill()
+        shape.fill()
+        shape.lineWidth = outline
+        NSColor.separatorColor.setStroke()
+        shape.stroke()
     }
-}
-
-nonisolated final class TableBox: MarkdownBox {
-    override var fillOpacity: CGFloat { 0.045 }
 }
 
 /// A read-only text view sized by SwiftUI (`MarkdownText.sizeThatFits`). TextKit 1, which lays
