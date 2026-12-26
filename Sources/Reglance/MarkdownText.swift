@@ -134,7 +134,7 @@ struct MarkdownStyle: Equatable {
             let part = render(block)
             guard part.length > 0 else { continue }
             if result.length > 0 {
-                result.append(NSAttributedString(string: "\n", attributes: result.attributes(at: result.length - 1, effectiveRange: nil)))
+                breakLine(result)
             }
             if afterTable { spaceAbove(part) }
             if index < blocks.count - 1, !block.isTable { spaceBelow(part, isBoxed: block.isBoxed) }
@@ -196,6 +196,13 @@ struct MarkdownStyle: Equatable {
             style.paragraphSpacingBefore = blockSpacing
             part.addAttribute(.paragraphStyle, value: style, range: first)
         }
+    }
+
+    /// Ends the last paragraph. The line break keeps its font and paragraph style only: TextKit
+    /// fills a line break's background to the edge, so inline code there would run on past its text.
+    private func breakLine(_ text: NSMutableAttributedString) {
+        let last = text.attributes(at: text.length - 1, effectiveRange: nil)
+        text.append(NSAttributedString(string: "\n", attributes: last.filter { [.font, .paragraphStyle].contains($0.key) }))
     }
 
     // MARK: Blocks
@@ -274,7 +281,7 @@ struct MarkdownStyle: Equatable {
                 // asking a block nested around the table for its `table` ends the app.
                 style.textBlocks = [cell]
                 if result.length > 0 {
-                    result.append(NSAttributedString(string: "\n", attributes: result.attributes(at: result.length - 1, effectiveRange: nil)))
+                    breakLine(result)
                 }
                 result.append(inline(cells[column], font: row == 0 ? headerFont : cellFont, paragraph: style))
             }
@@ -479,6 +486,37 @@ final class MarkdownTextView: NSTextView {
         let size = layout.usedRect(for: container).size
         measured[width] = size
         return size
+    }
+
+    /// AppKit redraws in strips while scrolling and streaming. TextKit draws a table's or code
+    /// block's background only along with text in the strip, so one that falls in the padding
+    /// between rows would stay clear. Drawing whole tables and code blocks fills it; the
+    /// clip still limits what's painted to the strip.
+    override func draw(_ dirtyRect: NSRect) {
+        super.draw(wholeBlocks(around: dirtyRect))
+    }
+
+    /// `rect` grown to cover every table and code block it touches.
+    private func wholeBlocks(around rect: NSRect) -> NSRect {
+        guard let layoutManager, let textContainer, let textStorage, textStorage.length > 0 else { return rect }
+        // Reaches the text next to any padding or space between blocks.
+        let nearby = rect.insetBy(dx: 0, dy: -40)
+        let glyphs = layoutManager.glyphRange(forBoundingRect: nearby, in: textContainer)
+        guard glyphs.length > 0 else { return rect }
+        let characters = layoutManager.characterRange(forGlyphRange: glyphs, actualGlyphRange: nil)
+        var whole = characters
+        for index in [characters.location, NSMaxRange(characters) - 1] {
+            let style = textStorage.attribute(.paragraphStyle, at: index, effectiveRange: nil) as? NSParagraphStyle
+            guard let block = style?.textBlocks.first else { continue }
+            let range = if let cell = block as? NSTextTableBlock {
+                textStorage.range(of: cell.table, at: index)
+            } else {
+                textStorage.range(of: block, at: index)
+            }
+            if range.location != NSNotFound { whole = NSUnionRange(whole, range) }
+        }
+        let wholeGlyphs = layoutManager.glyphRange(forCharacterRange: whole, actualCharacterRange: nil)
+        return nearby.union(layoutManager.boundingRect(forGlyphRange: wholeGlyphs, in: textContainer)).intersection(bounds)
     }
 
     /// Clicks select text instead of moving the floating panel.

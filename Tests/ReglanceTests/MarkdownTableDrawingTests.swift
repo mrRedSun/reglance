@@ -120,4 +120,48 @@ struct MarkdownTableDrawingTests {
         #expect(left.minX > price.maxX)
         #expect(abs(left.minX - one.minX) < 1)
     }
+
+    /// While scrolling or streaming, AppKit redraws a reply in strips, and a strip can fall in
+    /// the padding between two rows, where there is no text. TextKit used to draw nothing there,
+    /// leaving a gap across the table with no fill, outline or line between the rows.
+    @Test(arguments: [
+        "Intro.\n\n| Head | B |\n|---|---|\n| cell | y |\n| LAST | y |\n\nAfter.",
+        "| Head | B |\n|---|---|\n| a long cell that wraps onto several lines in its narrow column, several times over | y |\n| LAST | y |",
+        "Intro.\n\n```\none\ntwo\n```\n\nAfter.",
+    ], [3, 6, 20])
+    func drawingInStripsMatchesDrawingAtOnce(_ text: String, _ height: Int) throws {
+        let view = MarkdownTextView()
+        view.frame = NSRect(x: 0, y: 0, width: 300, height: 240)
+        view.show(MarkdownStyle(textSize: 14, lineSpacing: 3), text)
+        let whole = try #require(view.bitmapImageRepForCachingDisplay(in: view.bounds))
+        view.cacheDisplay(in: view.bounds, to: whole)
+        let scale = CGFloat(whole.pixelsWide) / view.bounds.width
+
+        var gaps: [Int] = []
+        for top in stride(from: 0, to: 240, by: height) {
+            let strip = NSRect(x: 0, y: top, width: 300, height: height)
+            let part = try #require(view.bitmapImageRepForCachingDisplay(in: strip))
+            view.cacheDisplay(in: strip, to: part)
+            for row in 0..<height {
+                for x in [6, 100, 200, 280] {
+                    let px = Int(CGFloat(x) * scale)
+                    let expected = whole.colorAt(x: px, y: Int(CGFloat(top + row) * scale))?.alphaComponent ?? 0
+                    let actual = part.colorAt(x: px, y: Int(CGFloat(row) * scale))?.alphaComponent ?? 0
+                    if abs(expected - actual) > 0.02 { gaps.append(top + row) }
+                }
+            }
+        }
+        #expect(gaps.isEmpty)
+    }
+
+    /// The fill behind inline code ends with the code, also when the code ends its cell or
+    /// paragraph. It used to run on to the edge, because the line break after it was filled too.
+    @Test(arguments: ["| Head | B |\n|---|---|\n| `code` | y |\n| LAST | y |", "Some `code`\n\nAfter."])
+    func inlineCodeFillEndsWithTheCode(_ text: String) throws {
+        let (view, alpha) = try drawn(text)
+        let code = try frame(of: "code", in: view)
+        let inside = alpha(code.minX + 1, code.minY + 2)
+        let beyond = alpha(code.minX + 60, code.midY)
+        #expect(inside > beyond + 0.03)
+    }
 }
