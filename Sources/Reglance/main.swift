@@ -1,6 +1,7 @@
 import AppKit
 
 ExceptionLog.install()
+SingleInstance.claim()
 let app = NSApplication.shared
 let delegate = AppDelegate()
 app.delegate = delegate

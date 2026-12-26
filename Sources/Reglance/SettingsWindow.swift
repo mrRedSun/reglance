@@ -22,6 +22,7 @@ private struct MainAppLoginItem: LoginItemService {
 @MainActor
 @Observable
 final class LoginSettings {
+    private static let registeredPathKey = "loginItemPath"
     private let service: any LoginItemService
     private(set) var status: SMAppService.Status
     private(set) var isUpdating = false
@@ -46,6 +47,19 @@ final class LoginSettings {
         } catch {
             self.error = "Couldn't change the login item. \(error.localizedDescription)"
         }
+    }
+
+    /// Points an enabled login item at the running version. macOS keeps the path it was
+    /// registered with, and Homebrew gives each version its own, so after an upgrade the
+    /// item would go on opening the old one. Registers once per installed version.
+    func follow(_ install: HomebrewInstall, defaults: UserDefaults = Preferences.store) async {
+        refresh()
+        guard status == .enabled, defaults.string(forKey: Self.registeredPathKey) != install.app.path else { return }
+        // Removed first, so macOS makes a new record instead of keeping the old path.
+        await setEnabled(false)
+        guard error == nil else { return }
+        await setEnabled(true)
+        if error == nil { defaults.set(install.app.path, forKey: Self.registeredPathKey) }
     }
 }
 
@@ -91,7 +105,7 @@ final class ProviderDoctor {
 /// Settings in toolbar tabs, like most Mac apps: each tab is as tall as its contents, up to
 /// `SettingsPane.maxHeight`, and scrolls beyond that.
 final class SettingsWindowController {
-    private let settings = LoginSettings()
+    private let settings: LoginSettings
     private let hotKey: HotKeySettings
     private let updater: Updater
     private let doctor = ProviderDoctor()
@@ -109,7 +123,8 @@ final class SettingsWindowController {
         return window
     }()
 
-    init(hotKey: HotKeySettings, updater: Updater) {
+    init(login: LoginSettings = LoginSettings(), hotKey: HotKeySettings, updater: Updater) {
+        settings = login
         self.hotKey = hotKey
         self.updater = updater
     }

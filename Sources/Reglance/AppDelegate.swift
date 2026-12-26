@@ -5,8 +5,9 @@ import ChatCore
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenuItemValidation {
     private let chats = AppDelegate.makeChats()
     private let updater = Updater.forThisApp()
+    private let login = LoginSettings()
     private lazy var mainWindow = MainWindowController(chats: chats)
-    private lazy var settingsWindow = SettingsWindowController(hotKey: hotKeySettings, updater: updater)
+    private lazy var settingsWindow = SettingsWindowController(login: login, hotKey: hotKeySettings, updater: updater)
     private var panel: FloatingPanelController!
     private var hotKey: HotKey?
     private var hotKeySettings: HotKeySettings!
@@ -29,6 +30,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         } else {
             mainWindow.show()
             updater.start()
+            if let install = updater.install {
+                Task { await login.follow(install) }
+            }
         }
     }
 

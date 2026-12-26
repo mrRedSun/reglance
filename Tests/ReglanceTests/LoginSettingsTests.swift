@@ -54,3 +54,28 @@ private final class FakeLoginItem: LoginItemService {
     await settings.setEnabled(true)
     #expect(settings.isEnabled && settings.error == nil)
 }
+
+@MainActor
+@Test func anEnabledLoginItemMovesToEachInstalledVersionOnce() async throws {
+    func install(_ version: String) throws -> HomebrewInstall {
+        try #require(HomebrewInstall(bundleURL: URL(filePath: "/opt/homebrew/Cellar/reglance/\(version)/ReGlance.app")))
+    }
+    let defaults = testDefaults()
+    let service = FakeLoginItem()
+    let settings = LoginSettings(service: service)
+
+    await settings.follow(try install("0.11.3"), defaults: defaults)
+    #expect(service.enables == 0 && service.disables == 0)
+
+    service.status = .enabled
+    await settings.follow(try install("0.11.3"), defaults: defaults)
+    await settings.follow(try install("0.11.3"), defaults: defaults)
+    #expect(settings.isEnabled && service.enables == 1 && service.disables == 1)
+
+    await settings.follow(try install("0.11.4"), defaults: defaults)
+    #expect(settings.isEnabled && service.enables == 2 && service.disables == 2)
+
+    service.status = .requiresApproval
+    await settings.follow(try install("0.11.5"), defaults: defaults)
+    #expect(service.enables == 2 && service.disables == 2)
+}

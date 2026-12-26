@@ -30,6 +30,8 @@ struct AppVersion: Comparable, CustomStringConvertible {
 /// Homebrew builds ReGlance from source, so updating means `brew upgrade`.
 struct HomebrewInstall: Equatable {
     let prefix: URL
+    /// This version's own bundle, with links resolved.
+    let app: URL
 
     /// Nil for a copy Homebrew didn't install (a local build) and for a `--HEAD` install,
     /// which `brew upgrade` doesn't move to a release.
@@ -38,6 +40,7 @@ struct HomebrewInstall: Equatable {
         guard let match = path.wholeMatch(of: /(.+)\/Cellar\/reglance\/([^\/]+)\/ReGlance\.app\/?/),
               AppVersion(String(match.2)) != nil else { return nil }
         prefix = URL(filePath: String(match.1))
+        app = URL(filePath: path)
     }
 
     var brew: URL { prefix.appending(path: "bin/brew") }
